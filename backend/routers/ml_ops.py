@@ -2,7 +2,6 @@ import asyncio
 import logging
 import os
 import sys as _sys
-from pathlib import Path
 from typing import Optional
 
 import httpx
@@ -52,6 +51,16 @@ def _build_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]
     if extra:
         env.update(extra)
     return env
+
+
+def _ml_python() -> str:
+    """Interpreter for ML subprocesses (prefetch, rescore, vision scoring).
+
+    ``SCORE_PYTHON`` points at the scoring/training venv, which has torch; the
+    serving venv intentionally does not. Falls back to the server interpreter
+    when unset.
+    """
+    return os.environ.get("SCORE_PYTHON") or _sys.executable
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +262,7 @@ async def prefetch_start(
         "ionice",
         "-c",
         "3",
-        str(Path(__file__).parent.parent / "venv" / "bin" / "python"),
+        _ml_python(),
         "-u",
         str(state.PREFETCH_SCRIPT),
         "--mode",
@@ -312,7 +321,7 @@ async def candidates_rescore_start():
     _rescore_env = _build_subprocess_env(extras)
 
     cmd = [
-        str(Path(__file__).parent.parent / "venv" / "bin" / "python"),
+        _ml_python(),
         "-u",
         str(state.PREFETCH_SCRIPT),
         "--rescore",
@@ -409,6 +418,13 @@ async def ml_models_info():
 # Retrain XGBoost
 # ---------------------------------------------------------------------------
 
+# Outcome of the one-shot XGBoost hot reload that follows a successful retrain
+# run. Only the poll that wins ``claim_completion()`` writes it — immediately,
+# before awaiting the load — and every later poll of that same finished run
+# replays it, so a failed hot reload is never re-labelled as success and a
+# previous run's failure can never leak into a new one.
+_retrain_reload_error: str | None = None
+
 
 @router.post("/api/ml/retrain-xgboost")
 async def ml_retrain_start():
@@ -438,17 +454,34 @@ async def ml_retrain_start():
 @router.get("/api/ml/retrain-xgboost/status")
 async def ml_retrain_status():
     """Get retrain status and latest log."""
+    global _retrain_reload_error
     mgr = state._subprocesses["retrain"]
-    running = await asyncio.to_thread(mgr.is_running)
-    log_content = await mgr.read_log_tail()
-    if not running and mgr.process is not None:
-        exit_code = mgr.process.poll()
-        if exit_code == 0:
-            # Success - hot reload model
-            await _reload_preference_model()
-            return {"running": False, "finished": True, "exit_code": 0, "log": log_content}
-        return {"running": False, "finished": True, "exit_code": exit_code, "log": log_content}
-    return {"running": running, "finished": False, "exit_code": None, "log": log_content}
+    st = await mgr.status(include_log=True)
+    running = st["running"]
+    exit_code = st["last_exit_code"]
+    finished = (not running) and exit_code is not None
+    payload: dict = {
+        "running": running,
+        "finished": finished,
+        "exit_code": exit_code,
+        "log": st["log_tail"],
+    }
+    if finished and exit_code == 0:
+        # One-shot: only the first poll of a finished, successful run may
+        # hot-reload the model. The outcome is remembered in
+        # _retrain_reload_error (written before this coroutine awaits anything
+        # else) and replayed by every later poll, so a failure cannot be
+        # re-labelled as success while the UI keeps polling.
+        if await mgr.claim_completion() is not None:
+            reloaded = await _reload_preference_model()
+            if reloaded:
+                _retrain_reload_error = None
+            else:
+                logger.error("XGBoost retrain finished but the model hot-reload failed; keeping the previous model")
+                _retrain_reload_error = "训练完成，但模型热加载失败（详见服务端日志）"
+        if _retrain_reload_error is not None:
+            payload["reload_error"] = _retrain_reload_error
+    return payload
 
 
 # ---------------------------------------------------------------------------
@@ -486,12 +519,15 @@ async def ml_pack_start(max_size: int = Query(1024, ge=0, le=4096)):
 async def ml_pack_status():
     """Get pack status and latest log."""
     mgr = state._subprocesses["pack"]
-    running = await asyncio.to_thread(mgr.is_running)
-    log_content = await mgr.read_log_tail()
-    if not running and mgr.process is not None:
-        exit_code = mgr.process.poll()
-        return {"running": False, "finished": True, "exit_code": exit_code, "log": log_content}
-    return {"running": running, "finished": False, "exit_code": None, "log": log_content}
+    st = await mgr.status(include_log=True)
+    running = st["running"]
+    exit_code = st["last_exit_code"]
+    return {
+        "running": running,
+        "finished": (not running) and exit_code is not None,
+        "exit_code": exit_code,
+        "log": st["log_tail"],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -510,7 +546,7 @@ async def ml_vscore_start(req: VscoreStartRequest = VscoreStartRequest()):
     if await asyncio.to_thread(mgr.is_running):
         return {"status": "already_running"}
 
-    cmd = [_sys.executable, str(state.VSCORE_SCRIPT)]
+    cmd = [_ml_python(), str(state.VSCORE_SCRIPT)]
 
     # Determine which model to run
     model_key = req.model or state._active_model
@@ -547,17 +583,94 @@ async def ml_vscore_start(req: VscoreStartRequest = VscoreStartRequest()):
 async def ml_vscore_status():
     """Get vision scoring status and latest log."""
     mgr = state._subprocesses["vscore"]
-    running = await asyncio.to_thread(mgr.is_running)
-    log_content = await mgr.read_log_tail()
-    if not running and mgr.process is not None:
-        exit_code = mgr.process.poll()
-        # Invalidate vision-scores stats cache so freshly scored data is visible.
-        if exit_code == 0:
+    st = await mgr.status(include_log=True)
+    running = st["running"]
+    exit_code = st["last_exit_code"]
+    finished = (not running) and exit_code is not None
+    if finished and exit_code == 0:
+        # One-shot: invalidate the vision-scores stats cache on the first poll
+        # that observes the successful completion, not on every poll.
+        if await mgr.claim_completion() is not None:
             from routers.vision_scores import _vision_scores_stats_cached
 
             await _vision_scores_stats_cached.cache_clear()
-        return {"running": False, "finished": True, "exit_code": exit_code, "log": log_content}
-    return {"running": running, "finished": False, "exit_code": None, "log": log_content}
+    return {
+        "running": running,
+        "finished": finished,
+        "exit_code": exit_code,
+        "log": st["log_tail"],
+    }
+
+
+# ---------------------------------------------------------------------------
+# Artist pool vision scoring (score_crawler.py --pool artist)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/api/artist/score/start")
+async def artist_score_start(req: VscoreStartRequest = VscoreStartRequest()):
+    """Score artist-pool images with a vision model (writes artist_images.db.vision_scores)."""
+    mgr = state._subprocesses["vscore_artist"]
+    if await asyncio.to_thread(mgr.is_running):
+        return {"status": "already_running"}
+
+    cmd = [_ml_python(), str(state.VSCORE_SCRIPT), "--pool", "artist"]
+
+    model_key = req.model or state._active_model
+    if model_key and model_key in state._models:
+        info = state._models[model_key]
+        model_type = "siglip2" if info.get("type") == "siglip2" else "eva02"
+        source_file = info.get("source_file", "")
+        if source_file:
+            model_path = state.VSCORE_SCRIPT.parent.parent / "classifier" / source_file
+            cmd.extend(["--model", model_type, "--model-path", str(model_path)])
+        else:
+            cmd.extend(["--model", model_type])
+
+    try:
+        await mgr.start(
+            cmd,
+            cwd=state.VSCORE_SCRIPT.parent,
+            append_log=False,
+            header=make_header("Artist pool vision scoring"),
+        )
+    except HTTPException as e:
+        detail = _detail(e)
+        if detail == "already_running":
+            return {"status": "already_running"}
+        return {"status": "failed", "error": detail}
+    except Exception as e:
+        logger.exception("Artist pool scoring subprocess start failed")
+        return {"status": "failed", "error": str(e)}
+    return {"status": "started", "model": model_key, "pool": "artist"}
+
+
+@router.get("/api/artist/score/status")
+async def artist_score_status():
+    mgr = state._subprocesses["vscore_artist"]
+    st = await mgr.status(include_log=True)
+    running = st["running"]
+    log_content = st["log_tail"]
+    exit_code = st["last_exit_code"]
+    # is_running() clears mgr.process on exit; the real code survives in
+    # last_exit_code. Falls back to the explicit completion marker only for
+    # runs started outside this manager (e.g. manual CLI runs) — a stale,
+    # non-empty log on its own is not evidence of a finished run.
+    if not running and exit_code is None and "All done." in log_content[-2000:]:
+        exit_code = 0
+    return {
+        "running": running,
+        "finished": (not running) and exit_code is not None,
+        "exit_code": exit_code,
+        "log": log_content,
+    }
+
+
+@router.post("/api/artist/score/stop")
+async def artist_score_stop():
+    mgr = state._subprocesses["vscore_artist"]
+    result = await mgr.stop()
+    return {"stopped": result["stopped"]}
 
 
 # ---------------------------------------------------------------------------
@@ -595,9 +708,12 @@ async def ml_tag_train_start():
 async def ml_tag_train_status():
     """Get tag-train status and latest log."""
     mgr = state._subprocesses["tag_train"]
-    running = await asyncio.to_thread(mgr.is_running)
-    log_content = await mgr.read_log_tail()
-    if not running and mgr.process is not None:
-        exit_code = mgr.process.poll()
-        return {"running": False, "finished": True, "exit_code": exit_code, "log": log_content}
-    return {"running": running, "finished": False, "exit_code": None, "log": log_content}
+    st = await mgr.status(include_log=True)
+    running = st["running"]
+    exit_code = st["last_exit_code"]
+    return {
+        "running": running,
+        "finished": (not running) and exit_code is not None,
+        "exit_code": exit_code,
+        "log": st["log_tail"],
+    }

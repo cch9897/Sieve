@@ -1,13 +1,42 @@
+"""AI pre-screening candidate queue endpoints.
+
+Reads/writes go through the shared aiosqlite pool (database.get_candidates_db)
+instead of opening a raw sqlite3 connection + ATTACH per request. The
+danbooru labels DB is ATTACHed as ``dldb`` once per pooled connection.
+"""
+
 import asyncio
-import sqlite3
 from typing import Optional
 
+import aiosqlite
 from fastapi import APIRouter, Query
 
-import state
 from config import CANDIDATES_DB_PATH, DANBOORU_LABELS_DB_PATH
+from database import get_candidates_db
+from routers.danbooru_recommend import _candidates_db_stats_cached
 
 router = APIRouter()
+
+_attach_lock = asyncio.Lock()
+
+
+async def _ensure_dldb(cdb: aiosqlite.Connection) -> bool:
+    """ATTACH danbooru_labels.db as ``dldb`` once per pooled connection.
+
+    Returns False when the labels DB does not exist yet (nothing labeled so
+    far) — callers then skip the exclusion clause and report total_labeled=0.
+    The flag lives on the connection object so a recycled pool re-attaches.
+    """
+    if getattr(cdb, "_dldb_attached", False):
+        return True
+    async with _attach_lock:
+        if getattr(cdb, "_dldb_attached", False):
+            return True
+        if not DANBOORU_LABELS_DB_PATH.exists():
+            return False
+        await cdb.execute("ATTACH DATABASE ? AS dldb", (str(DANBOORU_LABELS_DB_PATH),))
+        cdb._dldb_attached = True
+        return True
 
 
 @router.get("/api/danbooru/candidates/next")
@@ -21,50 +50,43 @@ async def danbooru_candidates_next(
     if not CANDIDATES_DB_PATH.exists():
         return {"image": None, "remaining": 0, "total_labeled": 0}
 
-    loop = asyncio.get_running_loop()
+    cdb = await get_candidates_db()
+    has_dldb = await _ensure_dldb(cdb)
 
-    def _query():
-        conn = sqlite3.connect(str(CANDIDATES_DB_PATH), timeout=30)
-        try:
-            conn.execute("ATTACH DATABASE ? AS dldb", (str(DANBOORU_LABELS_DB_PATH),))
-            cur = conn.cursor()
+    where = ["status = 'pending'"]
+    params: list = []
 
-            where = ["status = 'pending'"]
-            params_list: list = []
+    if min_score > 0:
+        where.append("preference_score >= ?")
+        params.append(min_score)
+    if min_aes is not None:
+        where.append("cnn_score IS NOT NULL AND cnn_score >= ?")
+        params.append(min_aes)
+    if rating:
+        where.append("rating = ?")
+        params.append(rating)
+    if media == "image":
+        where.append("ext NOT IN ('mp4', 'webm', 'zip')")
+    elif media == "video":
+        where.append("ext IN ('mp4', 'webm', 'zip')")
 
-            if min_score > 0:
-                where.append("preference_score >= ?")
-                params_list.append(min_score)
-            if min_aes is not None:
-                where.append("cnn_score IS NOT NULL AND cnn_score >= ?")
-                params_list.append(min_aes)
-            if rating:
-                where.append("rating = ?")
-                params_list.append(rating)
-            if media == "image":
-                where.append("ext NOT IN ('mp4', 'webm', 'zip')")
-            elif media == "video":
-                where.append("ext IN ('mp4', 'webm', 'zip')")
+    if has_dldb:
+        where.append("image_id NOT IN (SELECT image_id FROM dldb.labels)")
 
-            where.append("image_id NOT IN (SELECT image_id FROM dldb.labels)")
+    where_str = " AND ".join(where)
+    async with cdb.execute(
+        f"SELECT image_id, ext, score, rating, tags, preference_score, tag_score, cnn_score FROM candidates WHERE {where_str} ORDER BY preference_score DESC LIMIT 1",
+        params,
+    ) as cur:
+        row = await cur.fetchone()
 
-            where_str = " AND ".join(where)
-            cur.execute(
-                f"SELECT image_id, ext, score, rating, tags, preference_score, tag_score, cnn_score FROM candidates WHERE {where_str} ORDER BY preference_score DESC LIMIT 1",
-                params_list,
-            )
-            row = cur.fetchone()
+    async with cdb.execute(f"SELECT COUNT(*) FROM candidates WHERE {where_str}", params) as cur:
+        remaining = (await cur.fetchone())[0]
 
-            cur.execute(f"SELECT COUNT(*) FROM candidates WHERE {where_str}", params_list)
-            remaining = cur.fetchone()[0]
-
-            total_labeled = conn.execute("SELECT COUNT(*) FROM dldb.labels").fetchone()[0]
-
-            return row, remaining, total_labeled
-        finally:
-            conn.close()
-
-    row, remaining, total_labeled = await loop.run_in_executor(state._db_executor, _query)
+    total_labeled = 0
+    if has_dldb:
+        async with cdb.execute("SELECT COUNT(*) FROM dldb.labels") as cur:
+            total_labeled = (await cur.fetchone())[0]
 
     if row:
         img_id, ext, score, img_rating, tags_str, pref_score, tag_sc, cnn_sc = row
@@ -96,7 +118,7 @@ async def danbooru_candidates_next(
             "total_labeled": total_labeled,
         }
 
-    return {"image": None, "remaining": 0, "total_labeled": total_labeled}
+    return {"image": None, "remaining": remaining, "total_labeled": total_labeled}
 
 
 @router.post("/api/danbooru/candidates/{image_id}/mark")
@@ -104,19 +126,11 @@ async def danbooru_candidates_mark(image_id: int):
     """Mark a candidate as labeled after the user reviews it."""
     if not CANDIDATES_DB_PATH.exists():
         return {"ok": True}
-    loop = asyncio.get_running_loop()
-
-    def _mark():
-        conn = sqlite3.connect(str(CANDIDATES_DB_PATH), timeout=30)
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=30000")
-            conn.execute("UPDATE candidates SET status='labeled' WHERE image_id=?", (image_id,))
-            conn.commit()
-        finally:
-            conn.close()
-
-    await loop.run_in_executor(state._db_executor, _mark)
+    cdb = await get_candidates_db()
+    await cdb.execute("UPDATE candidates SET status='labeled' WHERE image_id=?", (image_id,))
+    await cdb.commit()
+    # The candidate statistics are cached for 30 s; this changes pending/labeled.
+    await _candidates_db_stats_cached.cache_clear()
     return {"ok": True}
 
 
@@ -125,25 +139,17 @@ async def danbooru_candidates_clear():
     """Clear all AI pre-screening candidates and reset scan position."""
     if not CANDIDATES_DB_PATH.exists():
         return {"ok": True, "deleted": 0}
-    loop = asyncio.get_running_loop()
-
-    def _clear():
-        conn = sqlite3.connect(str(CANDIDATES_DB_PATH), timeout=30)
-        try:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA busy_timeout=30000")
-            count = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
-            conn.execute("DELETE FROM candidates")
-            conn.execute("CREATE TABLE IF NOT EXISTS scan_state (key TEXT PRIMARY KEY, value TEXT)")
-            conn.execute("DELETE FROM scan_state")
-            try:
-                conn.execute("DELETE FROM score_log")
-            except sqlite3.OperationalError:
-                pass
-            conn.commit()
-            return count
-        finally:
-            conn.close()
-
-    deleted = await loop.run_in_executor(state._db_executor, _clear)
-    return {"ok": True, "deleted": deleted}
+    cdb = await get_candidates_db()
+    async with cdb.execute("SELECT COUNT(*) FROM candidates") as cur:
+        count = (await cur.fetchone())[0]
+    await cdb.execute("DELETE FROM candidates")
+    await cdb.execute("CREATE TABLE IF NOT EXISTS scan_state (key TEXT PRIMARY KEY, value TEXT)")
+    await cdb.execute("DELETE FROM scan_state")
+    try:
+        await cdb.execute("DELETE FROM score_log")
+    except aiosqlite.OperationalError:
+        pass
+    await cdb.commit()
+    # The candidate statistics are cached for 30 s; this empties the tables.
+    await _candidates_db_stats_cached.cache_clear()
+    return {"ok": True, "deleted": count}

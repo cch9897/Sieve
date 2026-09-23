@@ -1,3 +1,4 @@
+import asyncio
 import random
 from pathlib import Path
 from typing import Optional
@@ -8,10 +9,85 @@ import state
 from config import CRAWLER_DIR
 from database import get_db, get_labels_db_async
 from services import ugoira_service
-from utils import _fetch_all_vision_scores, extract_date_from_path
+from utils import (
+    _fetch_all_vision_scores,
+    download_date_sql,
+    download_marker_pred_sql,
+    extract_date_from_path,
+    extract_subfolder_from_path,
+    ttl_cache,
+)
 
 _video_exclude_sql, _video_exclude_params = state.video_filter_sql()
 _video_include_parts, _video_include_params = state.video_include_sql()
+
+
+def _images_where(source: str | None, date: str | None, media: str | None) -> tuple[str, list]:
+    conditions = ["file_path IS NOT NULL"]
+    params: list = []
+
+    if source:
+        conditions.append("source = ?")
+        params.append(source)
+
+    if date:
+        # Paths are stored both relative and absolute, so the date directory is
+        # located by its `downloads/` marker instead of a fixed prefix.
+        conditions.append(f"{download_marker_pred_sql('file_path')} AND {download_date_sql('file_path')} = ?")
+        params.append(date)
+
+    if media == "video":
+        conditions.append(f"({_video_include_parts})")
+        params.extend(_video_include_params)
+    elif media == "image":
+        conditions.append(_video_exclude_sql)
+        params.extend(_video_exclude_params)
+
+    return " AND ".join(conditions), params
+
+
+def _liked_where(source: str | None, date: str | None, media: str | None) -> tuple[str, list]:
+    conditions = ["i.file_path IS NOT NULL", "l.verdict = 'liked'"]
+    params: list = []
+
+    if source:
+        conditions.append("i.source = ?")
+        params.append(source)
+
+    if date:
+        # Mirrors _images_where: locate the date by its `downloads/` marker so
+        # absolute and relative stored paths are filtered identically.
+        conditions.append(f"{download_marker_pred_sql('i.file_path')} AND {download_date_sql('i.file_path')} = ?")
+        params.append(date)
+
+    if media == "video":
+        conditions.append(f"({_video_include_parts.replace('file_path', 'i.file_path')})")
+        params.extend(_video_include_params)
+    elif media == "image":
+        conditions.append(_video_exclude_sql.replace("file_path", "i.file_path"))
+        params.extend(_video_exclude_params)
+
+    return " AND ".join(conditions), params
+
+
+@ttl_cache(seconds=30, maxsize=256)
+async def _images_total(source: str | None, date: str | None, media: str | None) -> int:
+    db = await get_db()
+    where, params = _images_where(source, date, media)
+    async with db.execute(f"SELECT COUNT(*) FROM images WHERE {where}", params) as c:
+        return (await c.fetchone())[0]
+
+
+@ttl_cache(seconds=30, maxsize=256)
+async def _liked_total(source: str | None, date: str | None, media: str | None) -> int:
+    ldb = await get_labels_db_async()
+    where, params = _liked_where(source, date, media)
+    async with ldb.execute(
+        f"SELECT COUNT(*) FROM main_db.images i INNER JOIN labels l ON i.id = l.image_id WHERE {where}",
+        params,
+    ) as c:
+        return (await c.fetchone())[0]
+
 
 router = APIRouter()
 
@@ -26,37 +102,15 @@ async def list_images(
     per_page: int = Query(60, ge=1, le=200),
 ):
     db = await get_db()
-    conditions = ["file_path IS NOT NULL"]
-    params: list = []
-
-    if source:
-        conditions.append("source = ?")
-        params.append(source)
-
-    if date:
-        conditions.append("file_path LIKE ?")
-        params.append(f"downloads/{date}/%")
-
-    if media == "video":
-        conditions.append(f"({_video_include_parts})")
-        params.extend(_video_include_params)
-    elif media == "image":
-        conditions.append(_video_exclude_sql)
-        params.extend(_video_exclude_params)
-
-    where = " AND ".join(conditions)
+    where, params = _images_where(source, date, media)
     order = "created_at DESC" if sort == "newest" else "created_at ASC"
     offset = (page - 1) * per_page
 
-    count_sql = f"SELECT COUNT(*) FROM images WHERE {where}"
     list_sql = f"SELECT id, source, source_id, file_path, url, created_at FROM images WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
 
-    async with (
-        db.execute(count_sql, params) as count_cursor,
-        db.execute(list_sql, params + [per_page, offset]) as list_cursor,
-    ):
-        total_row, rows = await count_cursor.fetchone(), await list_cursor.fetchall()
-        total = total_row[0]
+    total = await _images_total(source, date, media)
+    async with db.execute(list_sql, params + [per_page, offset]) as list_cursor:
+        rows = await list_cursor.fetchall()
 
     # Batch fetch vision scores
     ldb = await get_labels_db_async()
@@ -66,15 +120,16 @@ async def list_images(
     # Active model score for backward compat
     active_db_name = state._active_model_db_name() if state._active_model else ""
 
+    anim_flags = await ugoira_service.anim_flags([r["file_path"] for r in rows], CRAWLER_DIR)
+
     images = []
     for r in rows:
         fp = r["file_path"]
-        parts = fp.split("/")
         img_date = extract_date_from_path(fp)
-        subfolder = parts[2] if len(parts) >= 3 else None
+        subfolder = extract_subfolder_from_path(fp)
         ext = Path(fp).suffix.lower()
         is_video = ext in state.VIDEO_EXTS
-        is_animation = ext == ".zip" and ugoira_service.is_ugoira_zip(CRAWLER_DIR / fp)
+        is_animation = anim_flags.get(fp, False)
 
         scores = all_scores_map.get(r["id"], {})
         images.append(
@@ -115,56 +170,35 @@ async def list_liked(
 ):
     """List liked images with the same filters as /api/images."""
     ldb = await get_labels_db_async()
-    conditions = ["i.file_path IS NOT NULL", "l.verdict = 'liked'"]
-    params: list = []
-
-    if source:
-        conditions.append("i.source = ?")
-        params.append(source)
-
-    if date:
-        conditions.append("i.file_path LIKE ?")
-        params.append(f"downloads/{date}/%")
-
-    if media == "video":
-        conditions.append(f"({_video_include_parts.replace('file_path', 'i.file_path')})")
-        params.extend(_video_include_params)
-    elif media == "image":
-        conditions.append(_video_exclude_sql.replace("file_path", "i.file_path"))
-        params.extend(_video_exclude_params)
-
-    where = " AND ".join(conditions)
+    where, params = _liked_where(source, date, media)
     order = "i.created_at DESC" if sort == "newest" else "i.created_at ASC"
     offset = (page - 1) * per_page
 
-    count_sql = f"SELECT COUNT(*) FROM main_db.images i INNER JOIN labels l ON i.id = l.image_id WHERE {where}"
     list_sql = (
         f"SELECT i.id, i.source, i.source_id, i.file_path, i.url, i.created_at "
         f"FROM main_db.images i INNER JOIN labels l ON i.id = l.image_id "
         f"WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?"
     )
 
-    async with (
-        ldb.execute(count_sql, params) as count_cursor,
-        ldb.execute(list_sql, params + [per_page, offset]) as list_cursor,
-    ):
-        total_row, rows = await count_cursor.fetchone(), await list_cursor.fetchall()
-        total = total_row[0]
+    total = await _liked_total(source, date, media)
+    async with ldb.execute(list_sql, params + [per_page, offset]) as list_cursor:
+        rows = await list_cursor.fetchall()
 
     row_ids = [r["id"] for r in rows]
     all_scores_map = await _fetch_all_vision_scores(ldb, row_ids)
 
     active_db_name = state._active_model_db_name() if state._active_model else ""
 
+    anim_flags = await ugoira_service.anim_flags([r["file_path"] for r in rows], CRAWLER_DIR)
+
     images = []
     for r in rows:
         fp = r["file_path"]
-        parts = fp.split("/")
         img_date = extract_date_from_path(fp)
-        subfolder = parts[2] if len(parts) >= 3 else None
+        subfolder = extract_subfolder_from_path(fp)
         ext = Path(fp).suffix.lower()
         is_video = ext in state.VIDEO_EXTS
-        is_animation = ext == ".zip" and ugoira_service.is_ugoira_zip(CRAWLER_DIR / fp)
+        is_animation = anim_flags.get(fp, False)
 
         scores = all_scores_map.get(r["id"], {})
         images.append(
@@ -203,25 +237,7 @@ async def random_liked(
 ):
     """Get random liked images using ID-based random sampling (O(log n))."""
     ldb = await get_labels_db_async()
-    conditions = ["i.file_path IS NOT NULL", "l.verdict = 'liked'"]
-    params: list = []
-
-    if source:
-        conditions.append("i.source = ?")
-        params.append(source)
-
-    if date:
-        conditions.append("i.file_path LIKE ?")
-        params.append(f"downloads/{date}/%")
-
-    if media == "video":
-        conditions.append(f"({_video_include_parts.replace('file_path', 'i.file_path')})")
-        params.extend(_video_include_params)
-    elif media == "image":
-        conditions.append(_video_exclude_sql.replace("file_path", "i.file_path"))
-        params.extend(_video_exclude_params)
-
-    where = " AND ".join(conditions)
+    where, params = _liked_where(source, date, media)
 
     # Count total matching liked images
     async with ldb.execute(
@@ -275,9 +291,8 @@ async def random_liked(
     images = []
     for r in candidates:
         fp = r["file_path"]
-        parts = fp.split("/")
         img_date = extract_date_from_path(fp)
-        subfolder = parts[2] if len(parts) >= 3 else None
+        subfolder = extract_subfolder_from_path(fp)
         ext = Path(fp).suffix.lower()
         is_video = ext in state.VIDEO_EXTS
         scores = all_scores_map.get(r["id"], {})
@@ -312,7 +327,10 @@ async def get_image(image_id: int):
 
     fp = row["file_path"]
     ext = Path(fp).suffix.lower() if fp else ""
-    parts = (fp or "").split("/")
+
+    is_animation = (
+        ext == ".zip" and bool(fp) and await asyncio.to_thread(ugoira_service.is_ugoira_zip, CRAWLER_DIR / fp)
+    )
 
     return {
         "id": row["id"],
@@ -322,9 +340,9 @@ async def get_image(image_id: int):
         "file_path": fp,
         "url": row["url"],
         "created_at": row["created_at"],
-        "date": parts[1] if len(parts) >= 2 else None,
-        "subfolder": parts[2] if len(parts) >= 3 else None,
+        "date": extract_date_from_path(fp),
+        "subfolder": extract_subfolder_from_path(fp),
         "is_video": ext in state.VIDEO_EXTS,
-        "is_animation": ext == ".zip" and bool(fp) and ugoira_service.is_ugoira_zip(CRAWLER_DIR / fp),
+        "is_animation": is_animation,
         "thumb_url": f"/images/{fp}" if fp else None,
     }

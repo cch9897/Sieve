@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily Sieve auto-tagger run
+
+[Timer]
+# 03:00 daily, matching the previous cron schedule.
+OnCalendar=*-*-* 03:00:00
+# If the machine was asleep/off at 03:00, run once shortly after boot instead of
+# skipping the day entirely.
+Persistent=true
+# Spread load if the timer ever fires alongside other maintenance jobs.
+RandomizedDelaySec=5m
+Unit=sieve-auto-tagger.service
+
+[Install]
+WantedBy=timers.target

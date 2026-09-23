@@ -287,18 +287,28 @@ def _build_preference_features(tags_str: str, rating: str, model_data: dict) -> 
     return build_tag_features(tags_str, rating, model_data)
 
 
-async def _reload_preference_model():
-    """Hot-reload XGBoost model after retrain."""
+async def _reload_preference_model() -> bool:
+    """Hot-reload XGBoost model after retrain.
+
+    Returns ``True`` only once the model file was loaded and installed into
+    ``state._preference_model``; ``False`` when the file is missing or loading
+    failed, so callers can report the failure instead of claiming success.
+    """
     import asyncio
 
     from config import PREFERENCE_MODEL_PATH
 
-    if PREFERENCE_MODEL_PATH.exists():
-        try:
-            import joblib
+    if not PREFERENCE_MODEL_PATH.exists():
+        logger.error("[ml] Cannot hot-reload XGBoost: %s does not exist", PREFERENCE_MODEL_PATH)
+        return False
+    try:
+        import joblib
 
-            new_model = await asyncio.to_thread(joblib.load, PREFERENCE_MODEL_PATH)
-            state._preference_model = new_model
-            logger.info("[ml] XGBoost hot-reloaded: AUC=%.4f", new_model.get("auc", 0))
-        except Exception as e:
-            logger.error("[ml] Failed to hot-reload XGBoost: %s", e)
+        new_model = await asyncio.to_thread(joblib.load, PREFERENCE_MODEL_PATH)
+    except Exception as e:
+        logger.error("[ml] Failed to hot-reload XGBoost: %s", e)
+        return False
+    state._preference_model = new_model
+    auc = new_model.get("auc", 0) if isinstance(new_model, dict) else 0
+    logger.info("[ml] XGBoost hot-reloaded: AUC=%s", auc)
+    return True

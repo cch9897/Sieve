@@ -127,6 +127,8 @@ export interface MLTaskStatus {
   finished: boolean
   exit_code: number | null
   log: string
+  /** Retrain only: set when training succeeded but the model hot-reload failed. */
+  reload_error?: string | null
 }
 
 export async function fetchMLModels(signal?: AbortSignal): Promise<MLModelsInfo> {

@@ -21,10 +21,15 @@ _novel_cache_lock = threading.Lock()
 
 
 def ttl_cache(seconds: int = 30, maxsize: int = 64):
-    """Simple TTL cache for async functions. Supports one cache slot per unique args tuple."""
+    """Simple TTL cache for async functions. Supports one cache slot per unique args tuple.
+
+    Concurrent callers for the same key share a single in-flight computation
+    (single-flight); the TTL timestamp is taken after the computation finishes.
+    """
 
     def decorator(fn):
         _cache: dict[tuple, tuple[float, object]] = {}
+        _inflight: dict[tuple, asyncio.Task] = {}
         _lock = asyncio.Lock()
 
         @wraps(fn)
@@ -36,13 +41,38 @@ def ttl_cache(seconds: int = 30, maxsize: int = 64):
                     ts, result = _cache[key]
                     if now - ts < seconds:
                         return result
-            result = await fn(*args, **kwargs)
+                task = _inflight.get(key)
+                if task is None:
+                    task = asyncio.create_task(fn(*args, **kwargs))
+                    _inflight[key] = task
+            try:
+                # shield: one waiter being cancelled must not cancel the
+                # computation shared by the other waiters.
+                result = await asyncio.shield(task)
+            except BaseException:
+                # Only drop the slot when the computation itself is over
+                # (failed/cancelled); a cancelled waiter must not break
+                # single-flight for future callers while the task runs on.
+                if task.done():
+                    async with _lock:
+                        if _inflight.get(key) is task:
+                            del _inflight[key]
+                raise
+            now = time.monotonic()
             async with _lock:
+                if _inflight.get(key) is task:
+                    del _inflight[key]
                 _cache[key] = (now, result)
                 if len(_cache) > maxsize:
                     expired = [k for k, (ts, _) in _cache.items() if now - ts >= seconds]
                     for k in expired:
                         del _cache[k]
+                    # Still over capacity with only fresh entries: evict oldest
+                    # (dict preserves insertion order) to enforce maxsize.
+                    overflow = len(_cache) - maxsize
+                    if overflow > 0:
+                        for k in list(_cache)[:overflow]:
+                            del _cache[k]
             return result
 
         async def cache_clear():
@@ -70,17 +100,17 @@ async def _fetch_all_vision_scores(ldb, image_ids: list[int]) -> dict[int, dict[
     return result
 
 
-def _range_file_response(file_path: Path, request: Request) -> StreamingResponse | FileResponse:
+async def _range_file_response(file_path: Path, request: Request) -> StreamingResponse | FileResponse:
     """Serve a file with HTTP Range support (needed for video playback)."""
     ext = file_path.suffix.lower()
     content_type = mimetypes.guess_type(str(file_path))[0] or "application/octet-stream"
-    file_size = file_path.stat().st_size
 
     range_header = request.headers.get("range")
     fallback_headers = {"Cache-Control": "public, max-age=86400, immutable"}
     if ext in state.VIDEO_EXTS:
         fallback_headers["Accept-Ranges"] = "bytes"
     if range_header and ext in state.VIDEO_EXTS:
+        file_size = (await asyncio.to_thread(file_path.stat)).st_size
         range_spec = range_header.strip().lower()
         if range_spec.startswith("bytes="):
             range_spec = range_spec[6:]
@@ -180,3 +210,47 @@ def extract_date_from_path(file_path: str | None) -> str | None:
         if len(p) == 10 and p[4] == "-" and p[7] == "-":
             return p
     return None
+
+
+def extract_subfolder_from_path(file_path: str | None) -> str | None:
+    """Extract the source directory immediately following the download date.
+
+    ``images.file_path`` is stored either relative to CRAWLER_DIR
+    (``downloads/2026-03-14/pixiv/1.jpg``) or absolute
+    (``/srv/booru/downloads/2026-03-14/pixiv/1.jpg``), so the subfolder can
+    never be read from a fixed index: locate the date component and take the
+    segment after it, mirroring :func:`extract_date_from_path`.
+    """
+    if not file_path:
+        return None
+    parts = file_path.split("/")
+    for i, part in enumerate(parts):
+        if len(part) == 10 and part[4] == "-" and part[7] == "-":
+            return parts[i + 1] if i + 1 < len(parts) else None
+    return None
+
+
+_DOWNLOAD_MARKER = "downloads/"
+
+
+def download_date_sql(column: str) -> str:
+    """SQL expression yielding the YYYY-MM-DD directory that follows ``downloads/``.
+
+    The segment cannot be addressed by a fixed index because stored paths are
+    both relative and absolute, so ``instr`` locates the ``downloads/`` marker
+    the two layouts share. The expression is only meaningful for rows that
+    actually contain the marker — always pair it with
+    :func:`download_marker_pred_sql`. This is the SQL twin of
+    :func:`extract_date_from_path`, which stays the authority for per-row
+    Python formatting.
+    """
+    return f"substr({column}, instr({column}, '{_DOWNLOAD_MARKER}') + length('{_DOWNLOAD_MARKER}'), 10)"
+
+
+def download_marker_pred_sql(column: str) -> str:
+    """SQL predicate selecting rows whose ``column`` is a ``downloads/...`` path.
+
+    Without it, :func:`download_date_sql` silently extracts ten characters from
+    an unrelated offset on paths that have no such segment.
+    """
+    return f"instr({column}, '{_DOWNLOAD_MARKER}') > 0"

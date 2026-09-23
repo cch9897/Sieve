@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react'
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react'
 import { flushSync } from 'react-dom'
 import Header from './components/Header'
 import FilterBar from './components/FilterBar'
@@ -9,6 +9,7 @@ import ScrollToTop from './components/ScrollToTop'
 import EmptyState from './components/EmptyState'
 import LoadMoreTrigger from './components/LoadMoreTrigger'
 import KeyboardShortcuts from './components/KeyboardShortcuts'
+import { useTheme } from './hooks/useTheme'
 import { usePersistedState } from './hooks/usePersistedState'
 import { useGalleryFilters } from './hooks/useGalleryFilters'
 import { useNovelFilters } from './hooks/useNovelFilters'
@@ -20,8 +21,9 @@ const NovelList = lazy(() => import('./components/NovelList'))
 const NovelReader = lazy(() => import('./components/NovelReader'))
 const Labeler = lazy(() => import('./components/Labeler'))
 const DanbooruLabeler = lazy(() => import('./components/DanbooruLabeler'))
+const ArtistPool = lazy(() => import('./components/ArtistPool'))
 
-const HASH_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'stats']
+const HASH_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'stats']
 
 function parseHashView(hash: string): View | null {
   const v = hash.replace(/^#/, '') as View
@@ -35,7 +37,8 @@ const suspenseFallback = (
 )
 
 export default function App() {
-  const { initial, scrollYRef, persist, persistNow } = usePersistedState()
+  const { theme, setTheme } = useTheme()
+  const { initial, scrollYRef, setTrackedView, persist, persistNow } = usePersistedState()
   const {
     selectedSource, selectedDate, selectedMedia, sort,
     galleryMode, pageByMode, setPageByMode,
@@ -50,8 +53,22 @@ export default function App() {
   })
   const [lightboxImage, setLightboxImage] = useState<ImageItem | null>(null)
   const [selectedNovel, setSelectedNovel] = useState<NovelItem | null>(null)
-  const pendingNovelId = initial.selectedNovelId
+  // One-shot restore intent from persisted state; consumed on first novel open
+  // so returning to the list doesn't instantly re-open the same novel.
+  const pendingNovelIdRef = useRef(initial.selectedNovelId)
+  const pendingNovelId = pendingNovelIdRef.current
   const [filterExpanded, setFilterExpanded] = useState(false)
+
+  // One-shot target for the gallery scroll position. Armed when the user
+  // leaves the gallery (and on load from the persisted position, even when the
+  // session resumes in another view), consumed once the returned list is
+  // actually on screen. Held here rather than read from `scrollYRef` at restore
+  // time so the outgoing/skeleton document clamping the scroll can't overwrite
+  // the value we are about to restore.
+  const pendingGalleryScrollRef = useRef<number | null>(scrollYRef.current)
+
+  // Tell the scroll tracker which view owns `window.scrollY`.
+  useEffect(() => { setTrackedView(view) }, [view, setTrackedView])
 
   // Hooks must run unconditionally; useGallery's data-fetch effect is gated on view==='gallery'.
   const gallery = useGallery(
@@ -60,7 +77,7 @@ export default function App() {
   )
   const {
     images, displayImages, sources, sourceCounts, dates, total, pages,
-    loading, loadingMore, error, errorKind, currentPage, hasMore,
+    loading, loadingMore, error, errorKind, loadMoreError, currentPage, hasMore,
     loadImages, loadMore, resetAndReload, clearListForModeSwitch,
     searchQuery, setSearchQuery,
   } = gallery
@@ -85,32 +102,45 @@ export default function App() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, selectedSource, selectedDate, selectedMedia, sort, galleryMode, pageByMode, selectedNovel, pendingNovelId, novelState, searchQuery, persistNow])
 
-  // Restore scroll position after a fresh gallery list lands.
+  // Restore the gallery position once the returned list is actually rendered.
+  // A fixed delay races the refetch that runs when the gallery view comes back,
+  // so the old 50ms timer scrolled against the skeleton grid. The pending target
+  // is consumed exactly once per return, so pagination appends, filter changes
+  // and mode switches never re-scroll.
   useEffect(() => {
     if (view !== 'gallery') return
-    const savedY = scrollYRef.current
-    if (savedY > 0 && pageByMode[galleryMode] >= 1) {
-      const t = window.setTimeout(() => {
-        window.scrollTo({ top: savedY, behavior: 'auto' })
-      }, 50)
-      return () => window.clearTimeout(t)
-    }
-  }, [pageByMode, galleryMode, view, scrollYRef])
+    const target = pendingGalleryScrollRef.current
+    if (target === null || loading || errorKind !== null || displayImages.length === 0) return
+    pendingGalleryScrollRef.current = null
+    scrollYRef.current = target
+    window.scrollTo({ top: target, behavior: 'auto' })
+  }, [view, loading, errorKind, displayImages, scrollYRef])
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null
       const tag = target?.tagName?.toLowerCase()
       const typing = tag === 'input' || tag === 'textarea' || target?.isContentEditable
-      if (typing) return
+      if (typing || lightboxImage) return
+      // A modal dialog owns the keyboard while it is open (labeler / danbooru
+      // detail views, the shortcuts help, the lightbox). Those views handle
+      // Escape themselves; without this guard `g`/`n`/`d`/… would navigate away
+      // and destroy the modal's state.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return
+      // Never hijack browser/OS shortcuts (Ctrl/Cmd+S, Cmd+D, Alt+…)
+      if (e.ctrlKey || e.metaKey || e.altKey) return
 
       if (e.key === 'g' || e.key === 'G') { e.preventDefault(); handleViewChange('gallery') }
       else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); handleViewChange('novels') }
       else if (e.key === 'd' || e.key === 'D') { e.preventDefault(); handleViewChange('labeler') }
       else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); handleViewChange('danbooru') }
+      else if (e.key === 'a' || e.key === 'A') { e.preventDefault(); handleViewChange('artists') }
       else if (e.key === 's' || e.key === 'S') { e.preventDefault(); handleViewChange('stats') }
       else if (e.key === 'f' || e.key === 'F') {
         if (view === 'gallery') setFilterExpanded(v => !v)
+        else if (view === 'labeler' || view === 'danbooru' || view === 'artists') {
+          window.dispatchEvent(new CustomEvent('booru-focus-toggle'))
+        }
       } else if (e.key === 'j' || e.key === 'J') {
         if (view === 'gallery' && galleryMode === 'paged' && currentPage < pages) {
           loadImages(currentPage + 1)
@@ -128,13 +158,24 @@ export default function App() {
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [currentPage, galleryMode, loadImages, pages, selectedNovel, view])
+  }, [currentPage, galleryMode, lightboxImage, loadImages, pages, selectedNovel, view])
 
 
   const applyView = useCallback((v: View) => {
     if (view === 'gallery') {
-      scrollYRef.current = window.scrollY
+      // Read the live position rather than the tracked ref: a filter change has
+      // already scrolled to the top by now, and restoring the pre-reset position
+      // on the way back would be wrong.
+      const y = window.scrollY
+      scrollYRef.current = y
+      // Arm unconditionally: leaving the gallery while it sits at the top (y === 0)
+      // must still restore to the top on return, otherwise the browser keeps the
+      // other view's offset and the gallery comes back scrolled to its end.
+      if (v !== 'gallery') pendingGalleryScrollRef.current = y
     }
+    // Sync the tracker in this same tick — the outgoing document can clamp
+    // window.scrollY before the effect that follows `view` runs.
+    setTrackedView(v)
     if ('startViewTransition' in document) {
       document.startViewTransition(() => {
         flushSync(() => {
@@ -148,7 +189,7 @@ export default function App() {
       if (v !== 'novels') setSelectedNovel(null)
       if (v !== 'gallery') setLightboxImage(null)
     }
-  }, [view, scrollYRef])
+  }, [view, scrollYRef, setTrackedView])
 
   const handleViewChange = useCallback((v: View) => {
     if (v === view) return
@@ -206,6 +247,10 @@ export default function App() {
   const closeLightbox = useCallback(() => setLightboxImage(null), [])
   const handlePageChange = useCallback((p: number) => loadImages(p), [loadImages])
   const handleNovelBack = useCallback(() => setSelectedNovel(null), [])
+  const handleNovelSelect = useCallback((n: NovelItem) => {
+    pendingNovelIdRef.current = null
+    setSelectedNovel(n)
+  }, [])
 
   return (
     <div className="archive-shell min-h-screen text-[var(--text)]">
@@ -216,7 +261,7 @@ export default function App() {
       >
         跳到内容
       </a>
-      <Header view={view} onViewChange={handleViewChange} />
+      <Header view={view} onViewChange={handleViewChange} theme={theme} onThemeChange={setTheme} />
 
       {view === 'gallery' ? (
         <>
@@ -250,7 +295,7 @@ export default function App() {
                   action={(
                     <button
                       onClick={() => loadImages(currentPage || 1)}
-                      className="rounded-2xl border border-[var(--line-strong)] bg-[var(--accent-soft)] px-4 py-2 text-sm text-[var(--text)] transition hover:bg-[rgba(214,165,93,0.2)]"
+                      className="btn btn-primary px-4 py-2 text-sm"
                     >
                       重新加载
                     </button>
@@ -265,7 +310,7 @@ export default function App() {
                   action={(
                     <button
                       onClick={clearAllFilters}
-                      className="rounded-2xl border border-[var(--line-strong)] bg-[var(--accent-soft)] px-4 py-2 text-sm text-[var(--text)] transition hover:bg-[rgba(214,165,93,0.2)]"
+                      className="btn btn-primary px-4 py-2 text-sm"
                     >
                       清空筛选
                     </button>
@@ -279,19 +324,13 @@ export default function App() {
                   <LoadMoreTrigger
                     hasMore={hasMore}
                     loading={loadingMore}
+                    error={loadMoreError}
                     onLoadMore={loadMore}
                     summary={`已加载 ${images.length} / ${total} 张${searchQuery ? ` · 匹配 ${displayImages.length} 项` : ''}`}
                     endText="全部加载完了"
                   />
                 ) : (
-                  <>
-                    <Pagination page={currentPage} pages={pages} onPageChange={handlePageChange} />
-                    <LoadMoreTrigger
-                      hasMore={false}
-                      summary={`当前分页模式 · 第 ${currentPage} / ${pages || 1} 页`}
-                      endText="可用 J / K 快捷翻页"
-                    />
-                  </>
+                  <Pagination page={currentPage} pages={pages} onPageChange={handlePageChange} loading={loading} />
                 )}
               </>
             )}
@@ -312,7 +351,7 @@ export default function App() {
                   <NovelReader novel={selectedNovel} onBack={handleNovelBack} />
                 ) : (
                   <NovelList
-                    onNovelSelect={setSelectedNovel}
+                    onNovelSelect={handleNovelSelect}
                     initialNovelId={pendingNovelId}
                     initialSearch={novelState.search}
                     initialDate={novelState.date}
@@ -338,6 +377,13 @@ export default function App() {
               </Suspense>
             </main>
           )}
+          {view === 'artists' && (
+            <main>
+              <Suspense fallback={suspenseFallback}>
+                <ArtistPool />
+              </Suspense>
+            </main>
+          )}
           {view === 'stats' && (
             <main>
               <Suspense fallback={suspenseFallback}>
@@ -351,7 +397,7 @@ export default function App() {
       <ScrollToTop />
       <KeyboardShortcuts />
 
-      <nav aria-label="移动端导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--line)] bg-[rgba(10,8,7,0.88)] backdrop-blur-md md:hidden safe-bottom">
+      <nav aria-label="移动端导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--line)] bg-[var(--panel-strong)] backdrop-blur-lg md:hidden safe-bottom">
         <div className="flex items-stretch">
           <MobileNavButton active={view === 'gallery'} label="图库" onClick={() => handleViewChange('gallery')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="7" height="7" rx="1" /><rect x="14" y="3" width="7" height="7" rx="1" /><rect x="3" y="14" width="7" height="7" rx="1" /><rect x="14" y="14" width="7" height="7" rx="1" /></svg>
@@ -364,6 +410,9 @@ export default function App() {
           </MobileNavButton>
           <MobileNavButton active={view === 'danbooru'} label="Danbooru" onClick={() => handleViewChange('danbooru')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" /><path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12" /></svg>
+          </MobileNavButton>
+          <MobileNavButton active={view === 'artists'} label="画师" onClick={() => handleViewChange('artists')}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z" /><path d="M4 22c0-4 3.6-7 8-7s8 3 8 7" /></svg>
           </MobileNavButton>
           <MobileNavButton active={view === 'stats'} label="统计" onClick={() => handleViewChange('stats')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10M12 20V4M6 20v-6" /></svg>
@@ -382,15 +431,17 @@ const MobileNavButton = React.memo(function MobileNavBtn({ active, label, childr
       onClick={onClick}
       aria-current={active ? 'page' : undefined}
       className={[
-        'relative flex flex-1 flex-col items-center gap-0.5 py-2.5 text-xs transition-colors',
+        'relative flex flex-1 flex-col items-center gap-0.5 py-2.5 text-xs transition-colors duration-200 active:scale-95',
         active ? 'text-[var(--text)]' : 'text-[var(--muted)]',
       ].join(' ')}
     >
+      {active && (
+        <span className="absolute inset-x-7 top-0 h-[2px] rounded-full bg-[var(--accent)]" aria-hidden="true" />
+      )}
       <span className="text-lg relative" aria-hidden="true">
         {children}
-        {active && <span className="absolute -top-0.5 -right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />}
       </span>
-      <span>{label}</span>
+      <span className={active ? 'font-medium' : undefined}>{label}</span>
     </button>
   )
 })

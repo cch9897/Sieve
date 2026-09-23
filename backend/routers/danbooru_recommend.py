@@ -11,8 +11,36 @@ from config import CANDIDATES_DB_PATH
 from database import get_danbooru_client, get_danbooru_labels_db
 from models import _build_preference_features
 from services.danbooru_candidates_repo import DanbooruCandidatesRepo
+from utils import ttl_cache
 
 router = APIRouter()
+
+
+def _live_model_state() -> dict:
+    """Model-derived fields, read fresh on every request.
+
+    These are deliberately kept out of the cached DB payload: the 30 s cache
+    below covers only the expensive SQLite pass, so a model hot-reload or an
+    active-model switch is visible immediately rather than up to 30 s later.
+    """
+    return {
+        "model_loaded": state._preference_model is not None,
+        "model_auc": state._preference_model.get("auc", 0) if state._preference_model else 0,
+        "model_samples": state._preference_model.get("n_samples", 0) if state._preference_model else 0,
+        "cnn_loaded": bool(state._models),
+        "cnn_auc": state._models[state._active_model].get("cv_auc", 0)
+        if state._active_model and state._active_model in state._models
+        else 0,
+        "active_model": state._active_model,
+        "vision_models": {
+            k: {
+                "model_class": v.get("model_class", ""),
+                "cv_auc": v.get("cv_auc", 0),
+                "type": v.get("type", ""),
+            }
+            for k, v in state._models.items()
+        },
+    }
 
 
 @router.get("/api/danbooru/recommended")
@@ -147,9 +175,27 @@ async def danbooru_candidates_stats():
             "model_loaded": state._preference_model is not None,
         }
 
+    return {**await _candidates_db_stats_cached(), **_live_model_state()}
+
+
+@ttl_cache(seconds=30, maxsize=1)
+async def _candidates_db_stats_cached() -> dict:
+    """Database-derived candidate statistics, cached for 30 seconds.
+
+    ``fetch_score_log`` loads every scored row — 767k rows / ~77 MiB of Python
+    floats / ~0.8 s of CPU in the live deployment — and the histogram and
+    confidence stats each walk that list again, so the whole SQLite pass is
+    cached instead of repeated per request. Model-derived fields are merged in
+    by the route on every call.
+
+    The external prefetch pipeline writes ``candidates``/``score_log`` directly
+    and cannot notify this process, so its progress may lag by up to 30 s; the
+    backend's own writers clear this cache explicitly (see
+    ``routers/danbooru_candidates.py``).
+    """
     loop = asyncio.get_running_loop()
 
-    def _query():
+    def _query() -> dict:
         conn = sqlite3.connect(str(CANDIDATES_DB_PATH), timeout=30)
         try:
             repo = DanbooruCandidatesRepo(conn)
@@ -177,22 +223,6 @@ async def danbooru_candidates_stats():
                 "score_log_total": len(all_scores),
                 "score_log_accepted": len(accepted_scores),
                 "score_log_rejected": len(rejected_scores),
-                "model_loaded": state._preference_model is not None,
-                "model_auc": state._preference_model.get("auc", 0) if state._preference_model else 0,
-                "model_samples": state._preference_model.get("n_samples", 0) if state._preference_model else 0,
-                "cnn_loaded": bool(state._models),
-                "cnn_auc": state._models[state._active_model].get("cv_auc", 0)
-                if state._active_model and state._active_model in state._models
-                else 0,
-                "active_model": state._active_model,
-                "vision_models": {
-                    k: {
-                        "model_class": v.get("model_class", ""),
-                        "cv_auc": v.get("cv_auc", 0),
-                        "type": v.get("type", ""),
-                    }
-                    for k, v in state._models.items()
-                },
             }
         finally:
             conn.close()

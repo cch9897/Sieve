@@ -1,7 +1,12 @@
 """Tests for /api/ml/* and /api/danbooru/gpu/* endpoints + _build_subprocess_env unit.
 
-Mocks all subprocess managers so no external processes are spawned.
+Mocks all subprocess managers so no external processes are spawned, except in
+the status-contract section at the bottom, which drives real short-lived
+subprocesses through the real ManagedSubprocess.
 """
+
+import asyncio
+import sys
 
 import pytest
 import pytest_asyncio
@@ -203,3 +208,237 @@ async def test_inference_mode_invalid(ml_client):
     """Unknown mode rejected with 400."""
     resp = await ml_client.post("/api/inference/mode", json={"mode": "bogus"})
     assert resp.status_code == 400
+
+
+# ---------------------------------------------------------------------------
+# Status endpoints wired to REAL ManagedSubprocess instances
+#
+# The contract under test — a finished run's exit code surviving is_running()
+# clearing ``.process``, and the one-shot post-completion work firing exactly
+# once — only exists in the real manager, so these tests drive real,
+# immediately-exiting python processes instead of _FakeManagedSubprocess.
+# ---------------------------------------------------------------------------
+
+_STATUS_ENDPOINTS = [
+    ("retrain", "/api/ml/retrain-xgboost/status"),
+    ("pack", "/api/ml/pack-dataset/status"),
+    ("vscore", "/api/ml/vision-score/status"),
+    ("tag_train", "/api/ml/tag-train/status"),
+]
+
+_TERMINAL_KEYS = ("running", "finished", "exit_code")
+
+
+class _CountingReload:
+    """Async stand-in for models._reload_preference_model that counts calls."""
+
+    def __init__(self, result: bool) -> None:
+        self.result = result
+        self.calls = 0
+
+    async def __call__(self) -> bool:
+        self.calls += 1
+        return self.result
+
+
+class _CountingCacheClear:
+    """Stand-in for the ttl-cached stats function, counting cache_clear() calls."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def cache_clear(self) -> None:
+        self.calls += 1
+
+
+@pytest_asyncio.fixture()
+async def real_ml_client(app, tmp_path, monkeypatch):
+    """ml_ops router backed by real managers. Yields ``(client, managers)``.
+
+    ``pgrep_pattern=None`` keeps the manager from probing or signalling any
+    process it did not start itself.
+    """
+    import state
+    from routers import ml_ops
+    from subprocess_manager import ManagedSubprocess
+
+    managers = {
+        key: ManagedSubprocess(name=key, log_path=tmp_path / f"{key}.log", pgrep_pattern=None)
+        for key in state._subprocesses
+    }
+    monkeypatch.setattr(state, "_subprocesses", managers)
+    # The last reload outcome is module state; never inherit it from another test.
+    monkeypatch.setattr(ml_ops, "_retrain_reload_error", None)
+
+    app.include_router(ml_ops.router)
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        yield ac, managers
+
+    for mgr in managers.values():
+        await mgr.cleanup()
+
+
+async def _run_short(mgr, exit_code: int, script: str | None = None) -> None:
+    """Start a real, immediately exiting process on the manager."""
+    code = script or f"import sys; sys.exit({exit_code})"
+    await mgr.start([sys.executable, "-c", code])
+
+
+async def _poll_until_finished(client: AsyncClient, url: str, timeout_s: float = 20.0) -> dict:
+    """Poll a status endpoint until the run has been reaped; return that payload."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while True:
+        resp = await client.get(url)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        if not data["running"]:
+            return data
+        assert loop.time() < deadline, f"{url} never reported a finished run"
+        await asyncio.sleep(0.02)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "manager_key,url", _STATUS_ENDPOINTS, ids=[key for key, _ in _STATUS_ENDPOINTS]
+)
+async def test_status_endpoints_report_the_runs_real_outcome(real_ml_client, monkeypatch, manager_key, url):
+    """running/finished/exit_code track the real run and stay put across polls.
+
+    Regression: each poll recomputed the exit code from ``mgr.process`` (already
+    cleared), so a finished run reported {finished: false, exit_code: null}
+    forever and the one-shot post-completion work never fired.
+    """
+    client, managers = real_ml_client
+    from routers import ml_ops
+
+    async def _reload_ok() -> bool:
+        return True
+
+    monkeypatch.setattr(ml_ops, "_reload_preference_model", _reload_ok)
+
+    never = (await client.get(url)).json()
+    assert set(never) == {"running", "finished", "exit_code", "log"}
+    assert (never["running"], never["finished"], never["exit_code"]) == (False, False, None)
+
+    await _run_short(managers[manager_key], 0)
+    ok = await _poll_until_finished(client, url)
+    assert (ok["running"], ok["finished"], ok["exit_code"]) == (False, True, 0)
+    for _ in range(2):
+        again = (await client.get(url)).json()
+        assert (again["running"], again["finished"], again["exit_code"]) == (False, True, 0)
+
+    await _run_short(managers[manager_key], 3)
+    failed = await _poll_until_finished(client, url)
+    assert (failed["running"], failed["finished"], failed["exit_code"]) == (False, True, 3)
+    for _ in range(2):
+        again = (await client.get(url)).json()
+        assert (again["running"], again["finished"], again["exit_code"]) == (False, True, 3)
+
+
+@pytest.mark.asyncio
+async def test_retrain_hot_reload_is_one_shot_per_successful_run(real_ml_client, monkeypatch):
+    """Reload runs once per successful retrain — never per poll, never on failure."""
+    client, managers = real_ml_client
+    from routers import ml_ops
+
+    url = "/api/ml/retrain-xgboost/status"
+    reload = _CountingReload(True)
+    monkeypatch.setattr(ml_ops, "_reload_preference_model", reload)
+
+    await _run_short(managers["retrain"], 0)
+    ok = await _poll_until_finished(client, url)
+    assert (ok["finished"], ok["exit_code"]) == (True, 0)
+    assert reload.calls == 1
+    for _ in range(2):
+        again = (await client.get(url)).json()
+        assert (again["finished"], again["exit_code"]) == (True, 0)
+        assert "reload_error" not in again
+    assert reload.calls == 1
+
+    await _run_short(managers["retrain"], 3)
+    failed = await _poll_until_finished(client, url)
+    assert (failed["finished"], failed["exit_code"]) == (True, 3)
+    for _ in range(2):
+        await client.get(url)
+    assert reload.calls == 1  # a failed run must not hot-reload the model
+
+
+@pytest.mark.asyncio
+async def test_retrain_reload_failure_is_surfaced_then_cleared(real_ml_client, monkeypatch):
+    """A failed hot reload is reported while training still counts as successful."""
+    client, managers = real_ml_client
+    from routers import ml_ops
+
+    url = "/api/ml/retrain-xgboost/status"
+
+    failing = _CountingReload(False)
+    monkeypatch.setattr(ml_ops, "_reload_preference_model", failing)
+    await _run_short(managers["retrain"], 0)
+    bad = await _poll_until_finished(client, url)
+    assert (bad["finished"], bad["exit_code"]) == (True, 0)  # training did succeed
+    assert bad["reload_error"]
+    for _ in range(2):
+        again = (await client.get(url)).json()
+        assert again["reload_error"] == bad["reload_error"]
+    assert failing.calls == 1
+
+    recovered = _CountingReload(True)
+    monkeypatch.setattr(ml_ops, "_reload_preference_model", recovered)
+    await _run_short(managers["retrain"], 0)
+    good = await _poll_until_finished(client, url)
+    assert (good["finished"], good["exit_code"]) == (True, 0)
+    assert "reload_error" not in good  # a previous run's failure must not stick
+    assert recovered.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_vscore_stats_cache_is_invalidated_once_per_successful_run(real_ml_client, monkeypatch):
+    """Stats cache clears once per successful run, never on failure, and re-arms."""
+    client, managers = real_ml_client
+    from routers import vision_scores
+
+    url = "/api/ml/vision-score/status"
+    cache = _CountingCacheClear()
+    monkeypatch.setattr(vision_scores, "_vision_scores_stats_cached", cache)
+
+    await _run_short(managers["vscore"], 0)
+    ok = await _poll_until_finished(client, url)
+    assert (ok["finished"], ok["exit_code"]) == (True, 0)
+    assert cache.calls == 1
+    for _ in range(2):
+        again = (await client.get(url)).json()
+        assert (again["finished"], again["exit_code"]) == (True, 0)
+    assert cache.calls == 1
+
+    await _run_short(managers["vscore"], 3)
+    failed = await _poll_until_finished(client, url)
+    assert (failed["finished"], failed["exit_code"]) == (True, 3)
+    for _ in range(2):
+        await client.get(url)
+    assert cache.calls == 1  # a failed run invalidated nothing
+
+    await _run_short(managers["vscore"], 0)
+    again_ok = await _poll_until_finished(client, url)
+    assert (again_ok["finished"], again_ok["exit_code"]) == (True, 0)
+    assert cache.calls == 2  # the next successful run re-arms the one-shot
+
+
+@pytest.mark.asyncio
+async def test_artist_status_log_marker_never_overrides_a_real_exit_code(real_ml_client):
+    """The "All done." log marker is only a fallback for runs the manager never saw."""
+    client, managers = real_ml_client
+    url = "/api/artist/score/status"
+    mgr = managers["vscore_artist"]
+
+    # Externally started run: nothing tracked, the marker is the only evidence.
+    mgr.log_path.write_text("scoring...\nAll done.\n")
+    external = (await client.get(url)).json()
+    assert (external["running"], external["finished"], external["exit_code"]) == (False, True, 0)
+
+    # A tracked run that really failed keeps its code even when the log says done.
+    await _run_short(mgr, 3, script="print('All done.'); import sys; sys.exit(3)")
+    failed = await _poll_until_finished(client, url)
+    assert (failed["running"], failed["finished"], failed["exit_code"]) == (False, True, 3)
+

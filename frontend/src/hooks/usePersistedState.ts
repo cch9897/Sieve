@@ -1,4 +1,4 @@
-import { useEffect, useRef, useMemo } from 'react'
+import { useCallback, useEffect, useRef, useMemo } from 'react'
 import type { View, GalleryMode, MediaFilter, NovelItem } from '../types'
 
 export type { GalleryMode, MediaFilter } from '../types'
@@ -19,6 +19,7 @@ export interface PersistedState {
   novelSort: string
   novelPage: number
   searchQuery: string
+  version?: number
 }
 
 export interface NovelFilterState {
@@ -30,7 +31,9 @@ export interface NovelFilterState {
 
 const STORAGE_KEY = 'sieve-ui-state'
 
-const VALID_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'stats']
+// Must stay in sync with App.tsx's HASH_VIEWS: a view missing here is silently
+// rewritten to 'gallery' on the next load.
+const VALID_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'stats']
 
 const defaultState: PersistedState = {
   view: 'gallery',
@@ -54,6 +57,8 @@ function loadPersistedState(): PersistedState {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return defaultState
     const parsed = JSON.parse(raw)
+    // Legacy data without a version field is still valid; only reject on explicit version mismatch.
+    if (parsed.version !== undefined && parsed.version !== 1) return { ...defaultState }
     if (parsed.view && !VALID_VIEWS.includes(parsed.view)) parsed.view = defaultState.view
     return { ...defaultState, ...parsed }
   } catch {
@@ -63,7 +68,7 @@ function loadPersistedState(): PersistedState {
 
 function persistState(state: PersistedState) {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    localStorage.setItem(STORAGE_KEY, JSON.stringify({ version: 1, ...state }))
   } catch { /* ignore */ }
 }
 
@@ -89,7 +94,10 @@ function buildPersistedState(
     sort,
     galleryMode,
     pageByMode,
-    galleryScrollY: view === 'gallery' ? scrollY : 0,
+    // Always the last known gallery position: the ref is only written while the
+    // gallery is the tracked view, so a persist triggered from another view
+    // (e.g. a novel filter change) must not zero the remembered position.
+    galleryScrollY: scrollY,
     selectedNovelId: selectedNovel?.id ?? pendingNovelId ?? null,
     novelSearch: novelState.search,
     novelDate: novelState.date,
@@ -104,8 +112,16 @@ export function usePersistedState() {
 
   const scrollYRef = useRef(initial.galleryScrollY)
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Which view currently owns the window scroll position. Kept in a ref so the
+  // scroll listener below can stay a single, dependency-free subscription.
+  const trackedViewRef = useRef<View>(initial.view)
 
-  const persist = (
+  const setTrackedView = useCallback((next: View) => { trackedViewRef.current = next }, [])
+
+  // Both persist fns only close over refs + module-level helpers, so an empty
+  // dep list is exact: stable identity keeps App.tsx effects from restarting
+  // the 500ms debounce timer on every render.
+  const persist = useCallback((
     view: View,
     selectedSource: string,
     selectedDate: string,
@@ -118,7 +134,7 @@ export function usePersistedState() {
     novelState: NovelFilterState,
     searchQuery: string,
   ) => {
-    if (persistTimerRef.current !== null) clearTimeout(persistTimerRef.current)
+    clearTimeout(persistTimerRef.current ?? undefined)
     persistTimerRef.current = setTimeout(() => {
       persistState(buildPersistedState(
         view, selectedSource, selectedDate, selectedMedia, sort,
@@ -126,9 +142,9 @@ export function usePersistedState() {
         selectedNovel, pendingNovelId, novelState, searchQuery,
       ))
     }, 500)
-  }
+  }, [])
 
-  const persistNow = (
+  const persistNow = useCallback((
     view: View,
     selectedSource: string,
     selectedDate: string,
@@ -146,14 +162,19 @@ export function usePersistedState() {
       galleryMode, pageByMode, scrollYRef.current,
       selectedNovel, pendingNovelId, novelState, searchQuery,
     ))
-  }
+  }, [])
 
-  // Track scroll position for gallery view
+  // Track the scroll position of the gallery only. Every other view (novels,
+  // labeler, stats, artists…) scrolls the same `window`, and recording those
+  // positions would clobber the gallery position the user expects back.
   useEffect(() => {
-    const onScroll = () => { scrollYRef.current = window.scrollY }
+    const onScroll = () => {
+      if (trackedViewRef.current !== 'gallery') return
+      scrollYRef.current = window.scrollY
+    }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
-  return { initial, scrollYRef, persist, persistNow }
+  return { initial, scrollYRef, setTrackedView, persist, persistNow }
 }

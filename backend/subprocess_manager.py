@@ -40,6 +40,14 @@ class ManagedSubprocess:
         self.name = name
         self.log_path = log_path
         self.pgrep_pattern = pgrep_pattern
+        self.last_exit_code: Optional[int] = None  # set when a tracked proc exits
+        # Monotonic id of the newest tracked run, bumped by every successful
+        # start(). ``completion_handled_id`` records the run whose one-shot
+        # post-completion side effects (model hot reload, cache invalidation)
+        # were already claimed, so repeated status polls cannot re-run them and
+        # a new run automatically re-arms them.
+        self.run_id: int = 0
+        self.completion_handled_id: int = 0
         self.lock: asyncio.Lock = asyncio.Lock()
         # Guards cross-thread reads/writes of process + log_fh: sync helpers
         # (is_running, status snapshot) run via asyncio.to_thread on a worker
@@ -47,6 +55,9 @@ class ManagedSubprocess:
         self._sync_lock: threading.Lock = threading.Lock()
         self.process: Optional[subprocess.Popen] = None
         self.log_fh: Optional[IO[Any]] = None
+        # (monotonic_ts, alive) snapshot of the last pgrep probe; avoids a
+        # fork/exec per status poll. Cleared by start()/stop().
+        self._pgrep_cache: tuple[float, bool] | None = None
 
     # ------------------------------------------------------------------
     # Status helpers
@@ -60,16 +71,21 @@ class ManagedSubprocess:
                 ret = proc.poll()
                 if ret is None:
                     return True
-                # Tracked process has exited; clear handle + log fh
+                # Tracked process has exited; record exit code, clear handle + log fh
+                self.last_exit_code = ret
                 self.process = None
                 self._close_log_fh()
         if self.pgrep_pattern:
+            now = time.monotonic()
+            if self._pgrep_cache is not None and now - self._pgrep_cache[0] < 2.0:
+                return self._pgrep_cache[1]
             try:
                 result = subprocess.run(
                     ["pgrep", "-f", self.pgrep_pattern],
                     capture_output=True,
                     timeout=5,
                 )
+                self._pgrep_cache = (now, result.returncode == 0)
                 return result.returncode == 0
             except Exception:
                 return False
@@ -155,16 +171,20 @@ class ManagedSubprocess:
             with self._sync_lock:
                 self.process = proc
                 self.log_fh = log_fh
+                self.last_exit_code = None  # fresh run resets previous exit state
+                self.run_id += 1  # re-arms claim_completion() for this run
 
             if wait_after > 0:
                 await asyncio.sleep(wait_after)
                 if proc.poll() is not None:
                     code = proc.returncode
                     with self._sync_lock:
+                        self.last_exit_code = code
                         self.process = None
                         self._close_log_fh()
                     raise HTTPException(status_code=500, detail=f"exited:{code}")
 
+            self._pgrep_cache = None
             return {"started": True, "pid": proc.pid}
 
     async def stop(self, kill_external: bool = False) -> dict:
@@ -177,6 +197,7 @@ class ManagedSubprocess:
             killed = await self._terminate_tracked()
             if kill_external and self.pgrep_pattern:
                 killed = await asyncio.to_thread(self._pgrep_kill) or killed
+            self._pgrep_cache = None
             return {"stopped": killed}
 
     async def _terminate_tracked(self) -> bool:
@@ -244,21 +265,44 @@ class ManagedSubprocess:
         """Return ``{running, last_exit_code, log_tail}``.
 
         ``last_exit_code`` is the exit code of the most recently tracked
-        subprocess if it has finished and not yet been overwritten; ``None``
-        otherwise.
+        subprocess that has finished, and is ``None`` while a run is alive or
+        when no tracked run has ever finished. ``is_running()`` clears
+        ``self.process`` as soon as the tracked process exits, so the code must
+        come from the stored ``last_exit_code`` rather than a ``process.poll()``
+        (which no longer exists by the time callers ask).
         """
         running = await asyncio.to_thread(self.is_running)
-        last_exit_code: Optional[int] = None
         with self._sync_lock:
-            proc = self.process
-        if not running and proc is not None:
-            last_exit_code = proc.poll()
+            # Never report a completion while our run — or an externally
+            # started process matching ``pgrep_pattern`` — is still alive.
+            last_exit_code = None if running else self.last_exit_code
         log_tail = await self.read_log_tail() if include_log else ""
         return {
             "running": running,
             "last_exit_code": last_exit_code,
             "log_tail": log_tail,
         }
+
+    async def claim_completion(self) -> int | None:
+        """Return the finished run's id exactly once, for one-shot post-completion
+        side effects (model hot reload, cache invalidation).
+
+        Returns None while still running, when no run has ever been started, or when
+        the current run's completion was already claimed.
+        """
+        async with self.lock:
+            # is_running() is what records the exit code of a tracked process
+            # that has just died; read the result under the sync lock.
+            running = await asyncio.to_thread(self.is_running)
+            with self._sync_lock:
+                run_id = self.run_id
+                finished = self.last_exit_code is not None
+            if running or run_id == 0 or not finished:
+                return None
+            if self.completion_handled_id == run_id:
+                return None
+            self.completion_handled_id = run_id
+            return run_id
 
     async def cleanup(self) -> None:
         """Lifespan-shutdown hook: terminate the process and close the log fh."""

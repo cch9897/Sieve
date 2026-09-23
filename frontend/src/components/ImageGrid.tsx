@@ -15,22 +15,24 @@ const LazyImage = memo(function LazyImage({ src, alt }: { src: string; alt: stri
   const [loaded, setLoaded] = useState(false)
   const [errored, setErrored] = useState(false)
   return (
-    <div className="relative overflow-hidden rounded-[22px] bg-[rgba(255,255,255,0.03)]">
-      {!loaded && !errored && <div className="absolute inset-0 animate-pulse bg-[rgba(255,255,255,0.05)]" />}
+    <div className="zoom relative overflow-hidden bg-ed-surface">
+      {!loaded && !errored && <div className="absolute inset-0 animate-pulse bg-ed-surface" />}
       {errored ? (
-        <div className="flex h-32 items-center justify-center text-xs text-[var(--muted)]">
+        <div className="flex h-32 flex-col items-center justify-center gap-1.5 text-xs text-ed-muted">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10" /><path d="M12 8v5" /><path d="M12 16h.01" />
           </svg>
+          <span>加载失败</span>
         </div>
       ) : (
         <img
           src={src}
           alt={alt}
           className={[
-            'block w-full transition duration-700 will-change-transform group-hover:scale-[1.025]',
+            'block w-full',
             loaded ? 'opacity-100' : 'opacity-0',
           ].join(' ')}
+          style={{ transition: 'opacity 0.7s ease, transform var(--dur-3) var(--ease-emph)' }}
           loading="lazy"
           decoding="async"
           onLoad={() => setLoaded(true)}
@@ -69,7 +71,7 @@ function SkeletonGrid() {
       {heights.map((h, i) => (
         <div key={i} className="masonry-item">
           <div
-            className="editorial-panel animate-pulse overflow-hidden rounded-[26px]"
+            className="skeleton animate-pulse overflow-hidden rounded-ed-md bg-ed-surface"
             style={{ height: `${h}px` }}
           />
         </div>
@@ -77,6 +79,8 @@ function SkeletonGrid() {
     </div>
   )
 }
+
+const isTouchDevice = 'ontouchstart' in window
 
 const ImageCard = memo(function ImageCard({ img, batchTag, onImageClick, onKeyDown }: {
   img: ImageItem;
@@ -89,84 +93,92 @@ const ImageCard = memo(function ImageCard({ img, batchTag, onImageClick, onKeyDo
 
   return (
     <div
-      className="masonry-item group cursor-pointer"
+      className="masonry-item group cursor-pointer rounded-ed-md hover:ring-1 hover:ring-[var(--line-strong)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--line-strong)]"
       role="listitem"
       tabIndex={0}
       onClick={() => onImageClick(img)}
       onKeyDown={onKeyDown}
     >
-      <article className="editorial-panel overflow-hidden rounded-[28px] transition-all duration-300 hover:-translate-y-1 hover:border-[var(--line-strong)] hover:shadow-[0_36px_90px_rgba(0,0,0,0.34)] active:scale-[0.98] active:duration-75">
+      <article className="editorial-panel lift overflow-hidden rounded-ed-md active:scale-[0.98]">
         <div className="relative">
-          {img.is_video ? (
-            <video
-              src={img.thumb_url}
-              className="block w-full rounded-[22px]"
-              muted
-              loop
-              preload="metadata"
-              onMouseEnter={e => (e.target as HTMLVideoElement).play()}
-              onMouseLeave={e => {
-                const v = e.target as HTMLVideoElement
-                v.pause()
-                v.currentTime = 0
-              }}
-            />
+          {img.is_video ? isTouchDevice ? (
+            <div className="zoom overflow-hidden bg-ed-surface">
+              <video
+                src={img.thumb_url}
+                className="block w-full"
+                controls
+                playsInline
+                preload="metadata"
+              />
+            </div>
+          ) : (
+            <div className="zoom overflow-hidden bg-ed-surface">
+              <video
+                src={img.thumb_url}
+                className="block w-full"
+                muted
+                loop
+                preload="metadata"
+                onMouseEnter={e => (e.target as HTMLVideoElement).play()}
+                onMouseLeave={e => {
+                  const v = e.target as HTMLVideoElement
+                  v.pause()
+                  v.currentTime = 0
+                }}
+              />
+            </div>
           ) : (
             <LazyImage src={img.thumb_url} alt={`${img.source} ${img.source_id}`} />
           )}
 
-          <div className="absolute inset-x-0 top-0 h-24 bg-gradient-to-b from-black/40 via-black/12 to-transparent opacity-80" />
-          <div className="absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-black/88 via-black/35 to-transparent opacity-90" />
-
-          <div className="absolute left-3 top-3 inline-flex items-center gap-2 rounded-full border border-white/10 bg-[rgba(19,15,12,0.72)] px-2.5 py-1 text-[11px] text-white/88 backdrop-blur-sm">
-            <span className={`h-2 w-2 rounded-full ${meta.dotClass}`} />
-            <span>{meta.label}</span>
+          {/* Always-on badges: source / score / video */}
+          <div className="absolute inset-x-0 top-0 flex items-start justify-between gap-1 p-2.5">
+            <span className="badge-overlay inline-flex items-center gap-1.5 rounded-ed-sm px-1.5 py-0.5 text-[10px] leading-none">
+              <span className={`h-1.5 w-1.5 rounded-full ${meta.dotClass}`} />
+              <span>{meta.label}</span>
+            </span>
+            <span className="flex items-center gap-1">
+              {img.vision_score != null && (
+                <span className={[
+                  'badge-overlay numeric rounded-ed-sm px-1.5 py-0.5 text-[10px] leading-none',
+                  img.vision_score >= 0.7 ? 'text-[var(--success)]'
+                    : img.vision_score >= 0.4 ? 'text-[var(--warning)]'
+                    : 'text-[var(--danger)]',
+                ].join(' ')}>
+                  {(img.vision_score * 100).toFixed(0)}%
+                </span>
+              )}
+              {img.is_video && (
+                <span className="badge-overlay rounded-ed-sm px-1.5 py-0.5 text-[10px] leading-none tracking-[0.14em]" aria-label="视频">
+                  VIDEO
+                </span>
+              )}
+            </span>
           </div>
 
-          {img.is_video && (
-            <div className="absolute right-3 top-3 rounded-full border border-[var(--line)] bg-[rgba(19,15,12,0.72)] px-2.5 py-1 text-[11px] tracking-[0.18em] text-[var(--text)] backdrop-blur-sm" aria-label="视频">
-              VIDEO
+          {/* Hover-revealed info overlay */}
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/70 via-black/20 to-transparent px-3 pb-3 pt-12 opacity-0 transition-opacity duration-[var(--dur-2)] group-hover:opacity-100">
+            <div className="truncate text-[10px] uppercase tracking-[0.18em] text-white/60">Source ID</div>
+            <div className="mt-1 truncate text-sm text-white">{img.source_id}</div>
+
+            <div className="mt-1.5 flex items-center gap-2 text-[11px] text-white/70">
+              {img.date && <span className="numeric">{img.date}</span>}
+              {img.subfolder && <span className="truncate">{img.subfolder}</span>}
             </div>
-          )}
 
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3">
-            <div className="rounded-[20px] border border-white/10 bg-[rgba(10,8,7,0.5)] px-3 py-3 backdrop-blur-md">
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[12px] uppercase tracking-[0.18em] text-white/45">Source ID</div>
-                  <div className="mt-1 truncate text-sm text-white/92">{img.source_id}</div>
-                </div>
-                {img.vision_score != null && (
-                  <span className={[
-                    'shrink-0 rounded-full px-2 py-1 font-mono text-[10px] font-medium',
-                    img.vision_score >= 0.7 ? 'bg-emerald-500/25 text-emerald-200'
-                      : img.vision_score >= 0.4 ? 'bg-amber-500/25 text-amber-200'
-                      : 'bg-rose-500/25 text-rose-200',
-                  ].join(' ')}>
-                    {(img.vision_score * 100).toFixed(0)}%
-                  </span>
-                )}
-              </div>
-
-              <div className="mt-2 flex items-center gap-2 text-[11px] text-white/58">
-                {img.date && <span>{img.date}</span>}
-                {img.subfolder && <span className="truncate">{img.subfolder}</span>}
-              </div>
-
-              {/* Reserve min-height for tags to prevent layout shift when they load async */}
-              <div className="mt-2 min-h-[24px] flex flex-wrap gap-1.5">
-                {topTags.length > 0 ? topTags.map(tag => (
-                  <span
-                    key={tag}
-                    className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-white/62"
-                  >
-                    {tag}
-                  </span>
-                )) : (
-                  /* Invisible placeholder to hold height */
-                  <span className="rounded-full border border-transparent px-2 py-0.5 text-[10px] invisible" aria-hidden="true">placeholder</span>
-                )}
-              </div>
+            {/* Reserve min-height for tags to prevent layout shift when they load async */}
+            <div className="mt-2 flex min-h-[24px] flex-wrap gap-1">
+              {topTags.length > 0 ? topTags.map(tag => (
+                <span
+                  key={tag}
+                  className="rounded-full bg-white/10 px-2 py-0.5 text-[10px] text-white/85"
+                >
+                  {tag}
+                </span>
+              )) : (
+                /* Invisible placeholder to hold height */
+                <span className="invisible rounded-full px-2 py-0.5 text-[10px]" aria-hidden="true">placeholder</span>
+              )}
             </div>
           </div>
         </div>
@@ -181,39 +193,84 @@ const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading,
   const [batchTags, setBatchTags] = useState<Record<string, { top_tags: string; rating: string }>>({})
   const fetchedIdsRef = useRef<Set<number>>(new Set())
   const gridRef = useRef<HTMLDivElement>(null)
+  // Mirror images into a ref so keyboard handlers stay referentially stable —
+  // otherwise every fetch/search would recreate the callback and defeat
+  // React.memo on every ImageCard, re-rendering the whole grid.
+  const imagesRef = useRef(images)
+  imagesRef.current = images
 
   const handleCardKeyDown = useCallback((e: React.KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       const el = e.currentTarget as HTMLElement
       const idx = Array.from(gridRef.current?.querySelectorAll('[role="listitem"]') ?? []).indexOf(el)
-      if (idx >= 0) onImageClick(images[idx])
+      if (idx >= 0) onImageClick(imagesRef.current[idx])
       return
     }
-    // Arrow key navigation between cards
+    // Arrow key navigation between cards. The grid is a CSS multi-column flow
+    // (columns fill top-to-bottom), so an index offset never maps to the
+    // visually adjacent card. Every keypress re-measures the real geometry, so
+    // window resizes and column-count reflows are honoured with no cached layout.
     if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return
     e.preventDefault()
-    const cards = Array.from(gridRef.current?.querySelectorAll<HTMLElement>('[role="listitem"]') ?? [])
+    const container = gridRef.current
     const current = e.currentTarget as HTMLElement
-    const idx = cards.indexOf(current)
-    if (idx < 0) return
+    if (!container) return
+    const cards = Array.from(container.querySelectorAll<HTMLElement>('[role="listitem"]'))
+    if (!cards.includes(current)) return
 
-    let next = idx
-    // Estimate columns from masonry layout
-    const containerWidth = gridRef.current?.offsetWidth ?? 0
-    const cardWidth = current.offsetWidth || 300
-    const cols = Math.max(1, Math.round(containerWidth / (cardWidth + 14)))
+    const currentRect = current.getBoundingClientRect()
+    const curCx = currentRect.left + currentRect.width / 2
+    const curCy = currentRect.top + currentRect.height / 2
+    // Half a card width absorbs sub-pixel jitter yet stays narrower than the
+    // column pitch, so it marks "same visual column" without merging two.
+    const columnTolerance = Math.max(1, currentRect.width / 2)
+    const vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown'
+    const forward = e.key === 'ArrowDown' || e.key === 'ArrowRight'
 
-    if (e.key === 'ArrowRight') next = Math.min(idx + 1, cards.length - 1)
-    else if (e.key === 'ArrowLeft') next = Math.max(idx - 1, 0)
-    else if (e.key === 'ArrowDown') next = Math.min(idx + cols, cards.length - 1)
-    else if (e.key === 'ArrowUp') next = Math.max(idx - cols, 0)
-
-    if (next !== idx && cards[next]) {
-      cards[next].focus()
-      cards[next].scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    let next: HTMLElement | null = null
+    // Vertical moves rank by gap then by centre match; horizontal moves rank by
+    // column distance then by centre match.
+    let bestPrimary = Infinity
+    let bestSecondary = Infinity
+    const closer = (primary: number, secondary: number): boolean => {
+      if (vertical) return primary < bestPrimary || (primary === bestPrimary && secondary < bestSecondary)
+      if (primary < bestPrimary - columnTolerance) return true
+      if (primary <= bestPrimary + columnTolerance) return secondary < bestSecondary
+      return false
     }
-  }, [images, onImageClick])
+
+    for (const card of cards) {
+      if (card === current) continue
+      const rect = card.getBoundingClientRect()
+      const cx = rect.left + rect.width / 2
+      const cy = rect.top + rect.height / 2
+      let primary: number
+      let secondary: number
+      if (vertical) {
+        const dx = Math.abs(cx - curCx)
+        if (dx > columnTolerance) continue
+        primary = forward ? rect.top - currentRect.bottom : currentRect.top - rect.bottom
+        if (primary <= 0) continue
+        secondary = dx
+      } else {
+        const side = forward ? cx - curCx : curCx - cx
+        if (side <= 0) continue
+        primary = side
+        secondary = Math.abs(cy - curCy)
+      }
+      if (closer(primary, secondary)) {
+        next = card
+        bestPrimary = primary
+        bestSecondary = secondary
+      }
+    }
+
+    if (next) {
+      next.focus()
+      next.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    }
+  }, [onImageClick])
 
   useEffect(() => {
     if (!images.length) {
@@ -254,7 +311,7 @@ const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading,
           action={onClearFilters ? (
             <button
               onClick={onClearFilters}
-              className="rounded-2xl border border-[var(--line-strong)] bg-[var(--accent-soft)] px-4 py-2 text-sm text-[var(--text)] transition hover:bg-[rgba(214,165,93,0.2)]"
+              className="btn btn-primary px-4 py-2 text-sm"
             >
               重置筛选
             </button>

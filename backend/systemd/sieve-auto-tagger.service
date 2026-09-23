@@ -1,0 +1,28 @@
+[Unit]
+Description=Sieve incremental WD14 auto-tagger
+Documentation=file:%h/projects/booru-gallery/AGENTS.md
+After=network-online.target
+
+[Service]
+# `%h` is the user home in a user unit, so this stays portable and carries no
+# machine-specific account path. Assumes the checkout lives at ~/projects/booru-gallery.
+Type=oneshot
+WorkingDirectory=%h/projects/booru-gallery/backend
+ExecStart=%h/projects/booru-gallery/backend/run_auto_tagger.sh
+
+# Hard caps, identical to the values the cron wrapper tried to apply via
+# `systemd-run --user --scope`. Because these live on the unit, they apply even
+# when no user D-Bus session exists.
+MemoryMax=2G
+MemorySwapMax=0
+CPUQuota=400%
+
+# The tagger is heavy and idle-priority; never let it stall the desktop session.
+Nice=15
+IOSchedulingClass=idle
+
+# A run tags until the batch is exhausted; give it room but bound it so a wedged
+# model download cannot pin the timer forever.
+TimeoutStartSec=8h
+
+# One run at a time. run_auto_tagger.sh also holds a flock for manual invocations.
