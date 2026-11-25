@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export type SwipeDirection = 'left' | 'right' | 'up' | null
 
@@ -21,31 +21,54 @@ interface UseSwipeOptions {
  * Returns event handlers + live transform state.
  *
  * Uses pointer events for unified mouse/touch support.
+ * Pointer-move deltas are batched into one setState per animation frame:
+ * the browser only paints once per frame anyway, so sub-frame renders are
+ * wasted work. The release decision reads the latest raw deltas from a ref.
  */
 export function useSwipe({ threshold = 80, onSwipe }: UseSwipeOptions) {
   const [state, setState] = useState<SwipeState>({ dx: 0, dy: 0, dragging: false })
   const start = useRef<{ x: number; y: number } | null>(null)
+  const latest = useRef({ dx: 0, dy: 0 })
+  const rafId = useRef<number | null>(null)
   const onSwipeRef = useRef(onSwipe)
   onSwipeRef.current = onSwipe
+
+  const cancelRaf = useCallback(() => {
+    if (rafId.current !== null) {
+      cancelAnimationFrame(rafId.current)
+      rafId.current = null
+    }
+  }, [])
+
+  // Cancel any pending frame on unmount
+  useEffect(() => cancelRaf, [cancelRaf])
 
   const onPointerDown = useCallback((e: React.PointerEvent) => {
     // Only respond to primary button or touch
     if (e.button !== undefined && e.button !== 0) return
+    cancelRaf()
     start.current = { x: e.clientX, y: e.clientY }
+    latest.current = { dx: 0, dy: 0 }
     setState({ dx: 0, dy: 0, dragging: true })
-  }, [])
+  }, [cancelRaf])
 
   const onPointerMove = useCallback((e: React.PointerEvent) => {
     if (!start.current) return
-    const dx = e.clientX - start.current.x
-    const dy = e.clientY - start.current.y
-    setState({ dx, dy, dragging: true })
+    latest.current = { dx: e.clientX - start.current.x, dy: e.clientY - start.current.y }
+    if (rafId.current === null) {
+      rafId.current = requestAnimationFrame(() => {
+        rafId.current = null
+        setState({ ...latest.current, dragging: true })
+      })
+    }
   }, [])
 
   const onPointerUp = useCallback(() => {
     if (!start.current) return
-    const { dx, dy } = state
+    cancelRaf()
+    const { dx, dy } = latest.current
     start.current = null
+    latest.current = { dx: 0, dy: 0 }
     setState({ dx: 0, dy: 0, dragging: false })
 
     const absX = Math.abs(dx)
@@ -58,12 +81,14 @@ export function useSwipe({ threshold = 80, onSwipe }: UseSwipeOptions) {
     } else {
       onSwipeRef.current(null)
     }
-  }, [state, threshold])
+  }, [threshold, cancelRaf])
 
   const onPointerCancel = useCallback(() => {
+    cancelRaf()
     start.current = null
+    latest.current = { dx: 0, dy: 0 }
     setState({ dx: 0, dy: 0, dragging: false })
-  }, [])
+  }, [cancelRaf])
 
   return {
     state,

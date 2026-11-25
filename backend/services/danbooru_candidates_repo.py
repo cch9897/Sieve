@@ -44,16 +44,10 @@ class DanbooruCandidatesRepo:
         return self._cur.fetchone()[0]
 
     def count_by_score_bucket(self) -> dict[str, int]:
-        out: dict[str, int] = {}
-        for lo, hi, label in SCORE_BUCKETS:
-            self._cur.execute(
-                "SELECT COUNT(*) FROM candidates WHERE preference_score >= ? AND preference_score < ?",
-                (lo, hi),
-            )
-            cnt = self._cur.fetchone()[0]
-            if cnt > 0:
-                out[label] = cnt
-        return out
+        exprs = ", ".join("SUM(preference_score >= ? AND preference_score < ?)" for _ in SCORE_BUCKETS)
+        params = [v for lo, hi, _ in SCORE_BUCKETS for v in (lo, hi)]
+        row = self._cur.execute(f"SELECT {exprs} FROM candidates", params).fetchone()
+        return {label: cnt for cnt, (_, _, label) in zip(row, SCORE_BUCKETS) if cnt}
 
     def count_by_rating(self) -> dict[str, int]:
         self._cur.execute("SELECT rating, COUNT(*) FROM candidates GROUP BY rating ORDER BY COUNT(*) DESC")

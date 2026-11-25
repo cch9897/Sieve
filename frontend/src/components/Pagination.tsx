@@ -4,9 +4,13 @@ interface PaginationProps {
   page: number
   pages: number
   onPageChange: (p: number) => void
+  loading?: boolean
 }
 
-export default memo(function Pagination({ page, pages, onPageChange }: PaginationProps) {
+const pageButtonBase = 'numeric h-9 min-w-9 rounded-ed-sm px-2 text-sm transition-colors duration-[var(--dur-2)] disabled:cursor-not-allowed disabled:opacity-50'
+const pageButtonGhost = `${pageButtonBase} text-ed-muted hover:bg-ed-surface-hover hover:text-[var(--text)]`
+
+export default memo(function Pagination({ page, pages, onPageChange, loading }: PaginationProps) {
   if (pages <= 1) return null
 
   const range: number[] = []
@@ -16,19 +20,19 @@ export default memo(function Pagination({ page, pages, onPageChange }: Paginatio
 
   return (
     <div className="px-4 py-8" role="navigation" aria-label="分页导航">
-      <div className="editorial-panel mx-auto flex max-w-3xl flex-wrap items-center justify-center gap-2 px-4 py-3">
+      <div className="editorial-panel rounded-ed-xl mx-auto flex max-w-3xl flex-wrap items-center justify-center gap-1.5 px-4 py-3">
         <button
           onClick={() => onPageChange(page - 1)}
-          disabled={page <= 1}
-          className="rounded-ed-sm px-3 py-2 text-sm text-[var(--muted)] transition-colors hover:bg-[rgba(255,255,255,0.04)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-30"
+          disabled={loading || page <= 1}
+          className="btn h-9 px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
           上一页
         </button>
 
         {start > 1 && (
           <>
-            <button onClick={() => onPageChange(1)} className="rounded-ed-sm px-3 py-2 text-sm text-[var(--muted)] transition-colors hover:bg-[rgba(255,255,255,0.04)] hover:text-[var(--text)]" aria-label="第1页">1</button>
-            {start > 2 && <span className="px-1 text-[var(--muted)]/50" aria-hidden="true">…</span>}
+            <button onClick={() => onPageChange(1)} disabled={loading} className={pageButtonGhost} aria-label="第1页">1</button>
+            {start > 2 && <span className="px-1 text-ed-muted" aria-hidden="true">…</span>}
           </>
         )}
 
@@ -36,11 +40,12 @@ export default memo(function Pagination({ page, pages, onPageChange }: Paginatio
           <button
             key={p}
             onClick={() => onPageChange(p)}
+            disabled={loading}
             className={[
-              'min-w-10 rounded-ed-sm px-3 py-2 text-sm transition-all duration-200',
+              pageButtonBase,
               p === page
-                ? 'border border-[var(--line-strong)] bg-[linear-gradient(180deg,rgba(214,165,93,0.24),rgba(159,91,82,0.14))] text-[var(--text)] shadow-[0_8px_20px_rgba(0,0,0,0.2)]'
-                : 'text-[var(--muted)] hover:bg-[rgba(255,255,255,0.04)] hover:text-[var(--text)]',
+                ? 'border border-[var(--line-strong)] bg-[var(--accent-soft)] text-[var(--text)]'
+                : 'text-ed-muted hover:bg-ed-surface-hover hover:text-[var(--text)]',
             ].join(' ')}
             aria-current={p === page ? 'page' : undefined}
             aria-label={`第${p}页`}
@@ -51,21 +56,24 @@ export default memo(function Pagination({ page, pages, onPageChange }: Paginatio
 
         {end < pages && (
           <>
-            {end < pages - 1 && <span className="px-1 text-[var(--muted)]/50" aria-hidden="true">…</span>}
-            <button onClick={() => onPageChange(pages)} className="rounded-ed-sm px-3 py-2 text-sm text-[var(--muted)] transition-colors hover:bg-[rgba(255,255,255,0.04)] hover:text-[var(--text)]" aria-label={`第${pages}页`}>{pages}</button>
+            {end < pages - 1 && <span className="px-1 text-ed-muted" aria-hidden="true">…</span>}
+            <button onClick={() => onPageChange(pages)} disabled={loading} className={pageButtonGhost} aria-label={`第${pages}页`}>{pages}</button>
           </>
         )}
 
         <button
           onClick={() => onPageChange(page + 1)}
-          disabled={page >= pages}
-          className="rounded-ed-sm px-3 py-2 text-sm text-[var(--muted)] transition-colors hover:bg-[rgba(255,255,255,0.04)] hover:text-[var(--text)] disabled:cursor-not-allowed disabled:opacity-30"
+          disabled={loading || page >= pages}
+          className="btn h-9 px-3 text-sm disabled:cursor-not-allowed disabled:opacity-50"
         >
           下一页
         </button>
 
-        <span className="ml-2 micro-label">第 {page} / {pages} 页</span>
+        <span className="micro-label ml-2">第 <span className="numeric">{page} / {pages}</span> 页{loading && <span className="ml-1 text-xs font-normal normal-case tracking-normal">加载中…</span>}</span>
       </div>
+      <p className="mt-3 flex items-center justify-center gap-1.5 text-xs text-[var(--muted)]">
+        <kbd className="kbd">J</kbd><span aria-hidden="true">/</span><kbd className="kbd">K</kbd> 快捷翻页
+      </p>
     </div>
   )
 })

@@ -43,6 +43,10 @@ CNN_MODEL_PATH = Path(_cnn_path) if Path(_cnn_path).is_absolute() else PROJECT_R
 _siglip2_path = os.environ.get("SIGLIP2_MODEL_PATH", "classifier/model_siglip2_naflex.pt")
 SIGLIP2_MODEL_PATH = Path(_siglip2_path) if Path(_siglip2_path).is_absolute() else PROJECT_ROOT / _siglip2_path
 
+# Optional explicit active vision model key (stem of classifier/*.pt, e.g. model_joint_v5).
+# When unset or not found, startup falls back to highest cv_auc.
+ACTIVE_VISION_MODEL = os.environ.get("ACTIVE_VISION_MODEL", "").strip()
+
 # Candidates DB
 _candidates = os.environ.get("CANDIDATES_DB", "backend/candidates.db")
 CANDIDATES_DB_PATH = Path(_candidates) if Path(_candidates).is_absolute() else PROJECT_ROOT / _candidates
@@ -51,3 +55,15 @@ CANDIDATES_DB_PATH = Path(_candidates) if Path(_candidates).is_absolute() else P
 _animations_raw = os.environ.get("ANIMATIONS_DIR", "").strip()
 ANIMATIONS_DIR = Path(_animations_raw) if _animations_raw else CRAWLER_DIR / ".animations"
 UGOIRA_CACHE_MAX_BYTES = int(os.environ.get("UGOIRA_CACHE_MAX_BYTES", "").strip() or str(2 * 1024**3))
+
+# ---------------------------------------------------------------------------
+# Artist-targeted crawl pool (independent from the main crawler pool)
+# ---------------------------------------------------------------------------
+# Images fetched by the external per-artist agent are ingested over
+# POST /api/artist/ingest and live in their own DB + storage dir so main-pool
+# stats/models are never polluted.
+ARTIST_IMAGES_DB_PATH = Path(os.environ.get("ARTIST_IMAGES_DB", PROJECT_ROOT / "backend" / "artist_images.db"))
+_artist_storage_raw = os.environ.get("ARTIST_STORAGE_DIR", "").strip()
+ARTIST_STORAGE_DIR = Path(_artist_storage_raw) if _artist_storage_raw else PROJECT_ROOT / "data" / "artist_images"
+# Bearer token the ingest agent must present. Empty = ingest endpoint disabled.
+ARTIST_INGEST_TOKEN = os.environ.get("ARTIST_INGEST_TOKEN", "").strip()

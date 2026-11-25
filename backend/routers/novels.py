@@ -13,7 +13,7 @@ router = APIRouter()
 
 @router.get("/api/novels")
 async def list_novels(
-    date: Optional[str] = Query(None),
+    date: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
     sort: str = Query("newest", pattern="^(newest|oldest|bookmarks|views|length)$"),
     search: Optional[str] = Query(None),
     page: int = Query(1, ge=1),
@@ -29,9 +29,12 @@ async def list_novels(
         params.append(f"%/{date}/%")
 
     if search:
-        conditions.append("(title LIKE ? OR author LIKE ?)")
-        params.append(f"%{search}%")
-        params.append(f"%{search}%")
+        # Escape LIKE wildcards so a literal '%' / '_' in the query matches
+        # itself (same convention as routers/autotags.py).
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        conditions.append("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\')")
+        params.append(f"%{escaped}%")
+        params.append(f"%{escaped}%")
 
     where = " AND ".join(conditions)
 

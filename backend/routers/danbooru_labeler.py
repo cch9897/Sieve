@@ -13,6 +13,7 @@ from config import CANDIDATES_DB_PATH, DANBOORU_LIKES_DIR
 from database import get_candidates_db, get_danbooru_client, get_danbooru_labels_db
 from services import labeler_service as svc
 from services.export_service import build_export_zip
+from utils import ttl_cache
 
 logger = logging.getLogger(__name__)
 
@@ -62,12 +63,15 @@ async def danbooru_labeler_next(
     client = get_danbooru_client()
     try:
         resp = await client.get("/search", params=params)
+        resp.raise_for_status()
         data = resp.json()
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
         raise HTTPException(status_code=502, detail=f"DanbooruFinder error: {e}")
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=502, detail="DanbooruFinder error: unexpected payload")
 
-    results = data.get("results", [])
-    pagination = data.get("pagination", {})
+    results = data.get("results") or []
+    pagination = data.get("pagination") or {}
 
     # Count ALL labeled images (not just the 20 candidates checked above)
     async with dldb.execute("SELECT COUNT(*) FROM labels") as c:
@@ -107,11 +111,11 @@ async def danbooru_labeler_next(
                     if is_video
                     else None,
                 },
-                "remaining": pagination.get("total", 0),
+                "remaining": pagination.get("total") or 0,
                 "total_labeled": total_labeled,
             }
 
-    return {"image": None, "remaining": 0, "total_labeled": len(labeled_ids)}
+    return {"image": None, "remaining": 0, "total_labeled": total_labeled}
 
 
 @router.post("/api/danbooru/labeler/{image_id}")
@@ -119,6 +123,10 @@ async def danbooru_label_image(image_id: int, req: DanbooruLabelRequest):
     """Label a danbooru image as liked/disliked/skipped."""
     if req.verdict not in ("liked", "disliked", "skipped"):
         raise HTTPException(status_code=400, detail="verdict must be liked, disliked, or skipped")
+    # Validate ext before it is persisted: history/export later build URLs and
+    # filenames from the stored value, so it must never hold separators/dots.
+    if req.ext and not _is_safe_ext(req.ext):
+        raise HTTPException(status_code=400, detail="invalid ext")
 
     dldb = await get_danbooru_labels_db()
     await svc.apply_label(
@@ -134,6 +142,7 @@ async def danbooru_label_image(image_id: int, req: DanbooruLabelRequest):
             "tags": req.danbooru_tags,
         },
     )
+    await _danbooru_labeler_stats_cached.cache_clear()
 
     # Auto-download liked images / remove if verdict changed away from liked
     if req.verdict == "liked" and req.ext:
@@ -174,11 +183,14 @@ async def _download_danbooru_liked(image_id: int, ext: str):
 
 async def _remove_danbooru_liked(image_id: int):
     """Remove a previously downloaded liked image (on unlabel or verdict change)."""
-    try:
+    def _work():
         if not DANBOORU_LIKES_DIR.exists():
             return
         for f in DANBOORU_LIKES_DIR.glob(f"{image_id}.*"):
             f.unlink()
+
+    try:
+        await asyncio.to_thread(_work)
     except Exception as e:
         logger.warning("[danbooru_likes] Failed to remove %d: %s", image_id, e)
 
@@ -191,12 +203,18 @@ async def danbooru_unlabel_image(image_id: int):
     _task = asyncio.create_task(_remove_danbooru_liked(image_id))
     state._add_background_task(_task)
     await svc.remove_label(dldb, LABELER_CFG, image_id)
+    await _danbooru_labeler_stats_cached.cache_clear()
     return {"ok": True}
 
 
 @router.get("/api/danbooru/labeler/stats")
 async def danbooru_labeler_stats():
     """Get danbooru labeling statistics."""
+    return await _danbooru_labeler_stats_cached()
+
+
+@ttl_cache(seconds=15)
+async def _danbooru_labeler_stats_cached():
     dldb = await get_danbooru_labels_db()
 
     counts = await svc.fetch_verdict_counts(dldb, LABELER_CFG)
@@ -212,16 +230,22 @@ async def danbooru_labeler_stats():
     client = get_danbooru_client()
     try:
         resp = await client.get("/search", params={"per_page": "1"})
+        resp.raise_for_status()
         data = resp.json()
-        stats["total_images"] = data.get("pagination", {}).get("total", 0)
-    except httpx.HTTPError:
+        pagination = (data.get("pagination") or {}) if isinstance(data, dict) else {}
+        # Upstream may report total=null (unknown pool size) — fall back to 0
+        # so the remaining-count subtraction below never sees None.
+        stats["total_images"] = pagination.get("total") or 0
+    except (httpx.HTTPError, ValueError):
         pass
 
     stats["remaining"] = stats["total_images"] - stats["total_labeled"]
     stats["top_tags"] = await svc.fetch_top_user_tags(dldb, LABELER_CFG, limit=50)
 
-    # --- Rating distribution (all labeled) ---
+    # --- Rating distribution (all labeled); liked/labeled breakdowns derived from the same scan ---
     rating_dist: dict[str, dict[str, int]] = {}
+    liked_by_rating: dict[str, int] = {}
+    labeled_by_rating: dict[str, int] = {}
     async with dldb.execute(
         "SELECT rating, verdict, COUNT(*) FROM labels WHERE rating IS NOT NULL GROUP BY rating, verdict"
     ) as c:
@@ -230,24 +254,12 @@ async def danbooru_labeler_stats():
             if rat not in rating_dist:
                 rating_dist[rat] = {}
             rating_dist[rat][verd] = cnt
+            if verd == "liked":
+                liked_by_rating[rat] = cnt
+            if verd in ("liked", "disliked"):
+                labeled_by_rating[rat] = labeled_by_rating.get(rat, 0) + cnt
     stats["rating_distribution"] = rating_dist
-
-    # --- Liked: rating breakdown ---
-    liked_by_rating: dict[str, int] = {}
-    async with dldb.execute(
-        "SELECT rating, COUNT(*) FROM labels WHERE verdict = 'liked' AND rating IS NOT NULL GROUP BY rating"
-    ) as c:
-        for r in await c.fetchall():
-            liked_by_rating[r[0]] = r[1]
     stats["liked_by_rating"] = dict(sorted(liked_by_rating.items(), key=lambda x: x[1], reverse=True))
-
-    # --- Labeled by rating (liked+disliked) for like-rate ---
-    labeled_by_rating: dict[str, int] = {}
-    async with dldb.execute(
-        "SELECT rating, COUNT(*) FROM labels WHERE verdict IN ('liked', 'disliked') AND rating IS NOT NULL GROUP BY rating"
-    ) as c:
-        for r in await c.fetchall():
-            labeled_by_rating[r[0]] = r[1]
     stats["labeled_by_rating"] = labeled_by_rating
 
     # --- Top danbooru tags from liked images ---
@@ -319,6 +331,8 @@ async def danbooru_labeler_history(
     for r in label_rows:
         img_id = r[0]
         ext = r[2] or "jpg"
+        if not _is_safe_ext(ext):
+            ext = "jpg"  # legacy rows may hold unsafe ext values; never emit them into URLs
         is_video = ext in ("mp4", "webm", "zip")
         danbooru_tags_raw = r[5]
         try:
@@ -465,7 +479,11 @@ async def danbooru_export_liked(
     )
 
     if packed == 0:
-        await response.body_iterator.aclose()
+        # Drain the stream so stream_and_cleanup's finally unlinks the temp
+        # file. aclose() on a never-started async generator skips its finally
+        # and would leak the archive in /tmp.
+        async for _chunk in response.body_iterator:
+            pass
         raise HTTPException(status_code=404, detail="No image files could be loaded")
 
     if skipped > 0:

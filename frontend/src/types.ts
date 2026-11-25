@@ -1,7 +1,7 @@
-export type View = 'gallery' | 'novels' | 'labeler' | 'danbooru' | 'stats'
+export type View = 'gallery' | 'novels' | 'labeler' | 'danbooru' | 'artists' | 'stats'
 export type GalleryMode = 'infinite' | 'paged'
 export type MediaFilter = '' | 'image' | 'video'
-export type LabelerTab = 'review' | 'history' | 'stats'
+export type LabelerTab = 'review' | 'pair' | 'history' | 'stats'
 export type DanbooruLabelerTab = 'review' | 'history' | 'stats' | 'recommended'
 
 export interface ImageItem {
@@ -136,12 +136,20 @@ export interface LabelerImage {
   thumb_url: string
   vision_score: number | null
   vision_scores?: Record<string, number>
+  score_model?: string
 }
 
 export interface LabelerNextResponse {
   image: LabelerImage | null
   remaining: number
   total_labeled: number
+  strategy?: 'random' | 'uncertain' | 'high' | 'low'
+}
+
+export interface PairNextResponse {
+  pair: { a: LabelerImage; b: LabelerImage } | null
+  total_pairs: number
+  detail?: string
 }
 
 export interface LabelerStats extends LabelerStatsBase {

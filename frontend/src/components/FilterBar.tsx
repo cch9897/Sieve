@@ -72,7 +72,7 @@ function FilterBar({
                   onChange={e => onSearchChange(e.target.value)}
                   placeholder="搜索 source_id 或 文件路径…"
                   aria-label="搜索图片"
-                  className="w-full rounded-ed-sm border border-[var(--line)] bg-[var(--input-bg)] py-1.5 pl-9 pr-3 text-sm text-[var(--text)] transition-colors duration-[var(--dur-2)] placeholder:text-ed-muted/70 hover:border-[var(--line-strong)]"
+                  className="w-full rounded-ed-sm border border-[var(--line)] bg-[var(--input-bg)] py-1.5 pl-9 pr-3 text-sm text-[var(--text)] transition-colors duration-[var(--dur-2)] placeholder:text-[rgb(var(--muted-rgb)/0.70)] hover:border-[var(--line-strong)]"
                 />
               </div>
               {searchQuery && (
@@ -88,13 +88,13 @@ function FilterBar({
           )}
 
           <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
-            <div className="inline-flex shrink-0 items-center gap-1 rounded-ed-md border border-[var(--line)] bg-ed-bg-soft/80 p-1 text-sm">
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-ed-md border border-[var(--line)] bg-ed-bg-soft p-1 text-sm">
               <ModeButton active={!selectedMedia} onClick={() => onMediaChange('')}>全部</ModeButton>
               <ModeButton active={selectedMedia === 'image'} onClick={() => onMediaChange('image')}>图片</ModeButton>
               <ModeButton active={selectedMedia === 'video'} onClick={() => onMediaChange('video')}>视频</ModeButton>
             </div>
 
-            <div className="inline-flex shrink-0 items-center gap-1 rounded-ed-md border border-[var(--line)] bg-ed-bg-soft/80 p-1 text-sm">
+            <div className="inline-flex shrink-0 items-center gap-1 rounded-ed-md border border-[var(--line)] bg-ed-bg-soft p-1 text-sm">
               <ModeButton active={mode === 'infinite'} onClick={() => onModeChange('infinite')}>无限滚动</ModeButton>
               <ModeButton active={mode === 'paged'} onClick={() => onModeChange('paged')}>分页</ModeButton>
             </div>
@@ -102,7 +102,7 @@ function FilterBar({
             <button
               onClick={() => onExpandedChange(v => !v)}
               aria-expanded={expanded}
-              aria-pressed={expanded}
+              aria-controls="gallery-filter-panel"
               className={[
                 'xl:hidden inline-flex min-h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-ed-md border px-3 py-1.5 text-sm transition-colors duration-[var(--dur-2)]',
                 activeCount > 0 || expanded
@@ -147,8 +147,10 @@ function FilterBar({
           </div>
         )}
 
-        {/* Collapsible select panel — CSS-driven collapse; always visible on xl */}
-        <div className={`overflow-hidden transition-all duration-300 ${expanded ? 'rise-in max-h-[500px] opacity-100' : 'max-h-0 opacity-0'} xl:max-h-none xl:opacity-100`}>
+        {/* Collapsible select panel — CSS-driven collapse; always visible on xl.
+            `invisible` when collapsed keeps the hidden selects out of the tab
+            order (max-h-0 + opacity-0 alone leaves them keyboard-focusable). */}
+        <div id="gallery-filter-panel" className={`overflow-hidden transition-all duration-300 ${expanded ? 'rise-in max-h-[500px] opacity-100' : 'max-h-0 opacity-0 invisible'} xl:visible xl:max-h-none xl:opacity-100`}>
           <div className="mb-1.5 mt-2 grid gap-2 rounded-ed-lg border border-[var(--line)] bg-ed-surface p-2.5 md:grid-cols-3">
             <Field label="来源">
               <div className="relative">

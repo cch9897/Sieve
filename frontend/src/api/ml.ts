@@ -120,6 +120,9 @@ export interface MLModelCNN {
 export interface MLModelsInfo {
   xgboost: MLModelXGBoost | null
   cnn: MLModelCNN | null
+  /** Multi-model registry (backend /api/ml/models also returns these). */
+  vision_models?: Record<string, VisionModelInfo>
+  active_model?: string | null
 }
 
 export interface MLTaskStatus {

@@ -70,20 +70,30 @@ def _load_model_weights_locked(key: str):
     model_class = info["model_class"]
     model_name = info["model_name"]
 
-    if model_class == "NaFlexClassifier":
-        from model_defs import NaFlexClassifier
+    if model_class in ("NaFlexClassifier", "NaFlexDualClassifier"):
+        from model_defs import NaFlexClassifier, NaFlexDualClassifier
         from transformers import AutoModel, AutoProcessor
 
         num_features = info.get("num_features", 1152)
         dropout = checkpoint.get("dropout", 0.2)
         hf_model = AutoModel.from_pretrained(model_name, dtype=torch.float32, local_files_only=True)
         processor = AutoProcessor.from_pretrained(model_name, local_files_only=True)
-        siglip_clf = NaFlexClassifier(hf_model, num_features, dropout)
+        if model_class == "NaFlexDualClassifier":
+            siglip_clf = NaFlexDualClassifier(hf_model, num_features, dropout)
+        else:
+            siglip_clf = NaFlexClassifier(hf_model, num_features, dropout)
         siglip_clf.load_state_dict(checkpoint["model_state_dict"])
         siglip_clf.to(_init_device)
         siglip_clf.eval()
         info["model"] = siglip_clf
         info["processor"] = processor
+
+    elif model_class == "FeatureStoreEnsembleHead":
+        # Feature-store heads score precomputed features (classifier/score_from_store.py),
+        # not raw pixels — there is no online single-image inference path for them.
+        raise ValueError(
+            f"{key} is a FeatureStoreEnsembleHead; score it via classifier/score_from_store.py, not pixel inference"
+        )
 
     elif model_class in ("PreferenceModel", "timm"):
         import timm
@@ -252,7 +262,11 @@ def _score_image_with_model(image_path: str | Path, model_key: str | None = None
         img = PILImage.open(image_path).convert("RGB")
 
         if info["type"] == "siglip2" and info.get("processor"):
-            inputs = info["processor"](images=img, return_tensors="pt")
+            # transformers 5.x: max_num_patches must be a call-time kwarg to take effect.
+            proc_kwargs = {}
+            if info.get("max_num_patches"):
+                proc_kwargs["max_num_patches"] = info["max_num_patches"]
+            inputs = info["processor"](images=img, return_tensors="pt", **proc_kwargs)
             inputs = {k: v.to(device) for k, v in inputs.items()}
             with torch.no_grad():
                 logit = info["model"](**inputs).squeeze()

@@ -45,3 +45,15 @@ local:/
 
 # Generated caches
 classifier/_resize_cache/
+
+# Personal training data & derived artifacts (never commit)
+classifier/feature_store/
+classifier/ablations/
+classifier/*.npz
+classifier/features_state.json*
+classifier/eval_splits.json
+classifier/report.txt
+
+# Local backups / scratch copies
+*.bak-*
+*.doublebuffer-*

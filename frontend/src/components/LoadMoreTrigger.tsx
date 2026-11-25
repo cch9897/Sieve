@@ -1,24 +1,29 @@
 import { useEffect, useRef } from 'react'
+import Spinner from './Spinner'
 
 interface LoadMoreTriggerProps {
   hasMore: boolean
-  loading?: boolean
+  loading: boolean
   onLoadMore?: () => void
   summary?: string
   endText?: string
+  /** Non-null when the last load-more attempt failed; shows inline retry. */
+  error?: string | null
 }
 
 export default function LoadMoreTrigger({
   hasMore,
-  loading = false,
+  loading,
   onLoadMore,
   summary,
   endText = '已经到底了',
+  error,
 }: LoadMoreTriggerProps) {
   const ref = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
-    if (!hasMore || loading || !ref.current || !onLoadMore) return
+    // While an error is displayed, don't auto-retry on scroll — require an explicit click.
+    if (!hasMore || loading || error || !ref.current || !onLoadMore) return
 
     const observer = new IntersectionObserver(
       entries => {
@@ -29,26 +34,35 @@ export default function LoadMoreTrigger({
 
     observer.observe(ref.current)
     return () => observer.disconnect()
-  }, [hasMore, loading, onLoadMore])
+  }, [hasMore, loading, error, onLoadMore])
 
   return (
     <div className="px-4 py-6">
       <div
         ref={ref}
-        className="editorial-panel mx-auto flex max-w-3xl flex-col items-center gap-3 px-4 py-4 text-center"
+        className="editorial-panel rounded-ed-xl mx-auto flex max-w-3xl flex-col items-center gap-3 px-4 py-4 text-center"
       >
-        {summary && <div className="text-sm text-[var(--muted)]">{summary}</div>}
+        {summary && <div className="numeric text-xs text-ed-muted">{summary}</div>}
 
         {hasMore ? (
-          <button
-            onClick={onLoadMore}
-            disabled={loading}
-            className="rounded-ed-md border border-[var(--line-strong)] bg-[var(--accent-soft)] px-4 py-2 text-sm text-[var(--text)] transition-colors hover:bg-[rgba(214,165,93,0.2)] disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {loading ? '加载中…' : '加载更多'}
-          </button>
+          <>
+            {error && (
+              <div role="alert" className="text-sm text-[var(--danger)]">{error}</div>
+            )}
+            <button
+              onClick={onLoadMore}
+              disabled={loading}
+              className="btn btn-primary px-4 py-2 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              {loading && <Spinner size="sm" />}
+              {loading ? '加载中…' : error ? '重试' : '加载更多'}
+            </button>
+          </>
         ) : (
-          <div className="micro-label">{endText}</div>
+          <>
+            <div className="hairline w-full max-w-xs" />
+            <div className="micro-label">{endText}</div>
+          </>
         )}
       </div>
     </div>

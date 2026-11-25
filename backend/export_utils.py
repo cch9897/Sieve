@@ -75,30 +75,43 @@ def _build_zip_sync(
     seen: set[str] = set()
     packed = skipped = 0
 
-    with zipfile.ZipFile(tmp_fd, "w", zipfile.ZIP_STORED) as zf:
-        for item in items:
-            raw, fallback_ext = fetch_bytes(item)
-            if raw is None:
-                skipped += 1
-                continue
-            data, out_ext = _resize_to_bytes(raw, max_size=max_size, fallback_ext=fallback_ext)
-            del raw  # free the original copy promptly
-            base_arc = arcname_fn(item, out_ext)
-            arcname = base_arc
-            collision = 1
-            while arcname in seen:
-                stem, dot, ext = base_arc.rpartition(".")
-                if dot:
-                    arcname = f"{stem}_{collision}.{ext}"
-                else:
-                    arcname = f"{base_arc}_{collision}"
-                collision += 1
-            seen.add(arcname)
-            zf.writestr(arcname, data)
-            del data
-            meta.append(meta_fn(item, arcname, out_ext))
-            packed += 1
-        zf.writestr("metadata.json", json.dumps(meta, ensure_ascii=False, indent=2))
+    try:
+        with zipfile.ZipFile(tmp_fd, "w", zipfile.ZIP_STORED) as zf:
+            for item in items:
+                raw, fallback_ext = fetch_bytes(item)
+                if raw is None:
+                    skipped += 1
+                    continue
+                data, out_ext = _resize_to_bytes(raw, max_size=max_size, fallback_ext=fallback_ext)
+                del raw  # free the original copy promptly
+                base_arc = arcname_fn(item, out_ext)
+                arcname = base_arc
+                collision = 1
+                while arcname in seen:
+                    stem, dot, ext = base_arc.rpartition(".")
+                    if dot:
+                        arcname = f"{stem}_{collision}.{ext}"
+                    else:
+                        arcname = f"{base_arc}_{collision}"
+                    collision += 1
+                seen.add(arcname)
+                zf.writestr(arcname, data)
+                del data
+                meta.append(meta_fn(item, arcname, out_ext))
+                packed += 1
+            zf.writestr("metadata.json", json.dumps(meta, ensure_ascii=False, indent=2))
+        tmp_fd.close()
+    except BaseException:
+        # Never leak the fd or the half-written archive on any failure path.
+        try:
+            tmp_fd.close()
+        except OSError:
+            pass
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
 
     return tmp_path, download_filename, packed, skipped
 

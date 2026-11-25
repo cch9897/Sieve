@@ -2,9 +2,74 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ── Self-hosted fonts (latin subsets; CJK falls back to system stack) ── */
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-latin-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Ibarra Real Nova';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/ibarra-real-nova-latin-400-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Ibarra Real Nova';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url('/fonts/ibarra-real-nova-latin-600-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Ibarra Real Nova';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/ibarra-real-nova-latin-700-normal.woff2') format('woff2');
+}
+
 :root {
   color-scheme: dark;
-  --header-height: 82px;
+  --header-height: 72px;
+
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 28px;
+
+  --overlay: rgba(0, 0, 0, 0.70);
+  --skeleton-speed: 1.8s;
+
+  /* Motion — standard durations/easings shared by every interactive element */
+  --dur-1: 120ms;
+  --dur-2: 200ms;
+  --dur-3: 340ms;
+  --ease-standard: cubic-bezier(0.2, 0.6, 0.2, 1);
+  --ease-emph: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Elevation scale */
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 12px 36px rgba(0, 0, 0, 0.34);
+
+  /* ── Archive (default, warm amber/umber dark) ─────────────────────── */
   --bg: #0a0907;
   --bg-soft: #13110e;
   --panel: rgba(22, 18, 14, 0.78);
@@ -17,11 +82,6 @@
   --accent-soft: rgba(214, 165, 93, 0.14);
   --shadow-lg: 0 32px 90px rgba(0, 0, 0, 0.45);
 
-  --radius-sm: 10px;
-  --radius-md: 14px;
-  --radius-lg: 20px;
-  --radius-xl: 28px;
-
   --success: #34d399;
   --success-soft: rgba(52, 211, 153, 0.14);
   --danger: #f87171;
@@ -33,6 +93,18 @@
   --purple: #a78bfa;
   --purple-soft: rgba(167, 139, 250, 0.14);
 
+  /* RGB channel triplets — enables alpha-aware utilities like text-[rgb(var(--muted-rgb)/0.5)],
+     since Tailwind cannot apply /NN opacity modifiers to var() color references. */
+  --success-rgb: 52, 211, 153;
+  --danger-rgb: 248, 113, 113;
+  --warning-rgb: 251, 191, 36;
+  --info-rgb: 96, 165, 250;
+  --purple-rgb: 167, 139, 250;
+  --accent-rgb: 214, 165, 93;
+  --muted-rgb: 183, 165, 138;
+  --text-rgb: 244, 236, 220;
+  --bg-rgb: 10, 9, 7;
+
   --input-bg: rgba(14, 12, 10, 0.92);
   --input-border: var(--line);
   --input-focus: var(--line-strong);
@@ -42,21 +114,176 @@
 
   --surface: rgba(255, 255, 255, 0.03);
   --surface-hover: rgba(255, 255, 255, 0.05);
-  --overlay: rgba(0, 0, 0, 0.70);
-  --skeleton-speed: 1.8s;
+
+  --scrollbar-thumb: rgba(214, 165, 93, 0.5);
+  --scrollbar-track: rgba(19, 17, 14, 0.9);
+  --shell-bg:
+    linear-gradient(180deg, rgba(255,255,255,0.02), transparent 12%),
+    radial-gradient(circle at top left, rgba(159, 91, 82, 0.13), transparent 28%),
+    radial-gradient(circle at right, rgba(214, 165, 93, 0.12), transparent 24%);
+
+  --html-bg:
+    radial-gradient(circle at top, rgba(159, 91, 82, 0.18), transparent 24%),
+    radial-gradient(circle at 82% 12%, rgba(214, 165, 93, 0.16), transparent 22%),
+    linear-gradient(180deg, #090806 0%, #0d0b08 38%, #070605 100%);
+  --selection-bg: rgba(214, 165, 93, 0.32);
+  --selection-fg: #140f09;
+  --grid-overlay-opacity: 0.2;
+  --grain-overlay-opacity: 0.08;
+
+  /* Semantic component tokens */
+  --accent-gradient: linear-gradient(180deg, rgba(214, 165, 93, 0.24), rgba(159, 91, 82, 0.14));
+  --accent-soft-hover: rgba(214, 165, 93, 0.2);
+  --accent-glow-a: rgba(214, 165, 93, 0.14);
+  --accent-glow-b: rgba(159, 91, 82, 0.18);
+  --badge-bg: rgba(19, 15, 12, 0.72);
+  --badge-fg: #d8cbb2;
+  --chip-bg: rgba(0, 0, 0, 0.16);
+}
+
+/* ── Ink: cool slate/indigo dark ───────────────────────────────────── */
+[data-theme="ink"] {
+  color-scheme: dark;
+  --bg: #0a0e14;
+  --bg-soft: #11161f;
+  --panel: rgba(20, 27, 38, 0.78);
+  --panel-strong: rgba(28, 36, 50, 0.92);
+  --line: rgba(148, 180, 224, 0.16);
+  --line-strong: rgba(168, 198, 240, 0.28);
+  --text: #e8eef7;
+  --muted: #94a8c4;
+  --accent: #6aa6ff;
+  --accent-soft: rgba(106, 166, 255, 0.14);
+  --shadow-lg: 0 32px 90px rgba(0, 0, 0, 0.55);
+
+  --muted-rgb: 148, 168, 196;
+  --text-rgb: 232, 238, 247;
+  --bg-rgb: 10, 14, 20;
+  --accent-rgb: 106, 166, 255;
+
+  --input-bg: rgba(10, 14, 20, 0.92);
+
+  --spinner-base: rgba(148, 180, 224, 0.3);
+
+  --surface: rgba(255, 255, 255, 0.03);
+  --surface-hover: rgba(255, 255, 255, 0.05);
+
+  --scrollbar-thumb: rgba(106, 166, 255, 0.45);
+  --scrollbar-track: rgba(17, 22, 31, 0.9);
+  --shell-bg:
+    linear-gradient(180deg, rgba(255,255,255,0.02), transparent 12%),
+    radial-gradient(circle at top left, rgba(72, 102, 168, 0.16), transparent 28%),
+    radial-gradient(circle at right, rgba(106, 166, 255, 0.12), transparent 24%);
+  --html-bg:
+    radial-gradient(circle at top, rgba(72, 102, 168, 0.20), transparent 24%),
+    radial-gradient(circle at 82% 12%, rgba(106, 166, 255, 0.14), transparent 22%),
+    linear-gradient(180deg, #080b11 0%, #0b1019 38%, #060810 100%);
+  --selection-bg: rgba(106, 166, 255, 0.32);
+  --selection-fg: #0a0e14;
+
+  --accent-gradient: linear-gradient(180deg, rgba(106, 166, 255, 0.22), rgba(72, 102, 168, 0.14));
+  --accent-soft-hover: rgba(106, 166, 255, 0.22);
+  --accent-glow-a: rgba(106, 166, 255, 0.14);
+  --accent-glow-b: rgba(72, 102, 168, 0.18);
+  --badge-bg: rgba(10, 14, 20, 0.72);
+  --badge-fg: #c3d0e4;
+  --chip-bg: rgba(0, 0, 0, 0.18);
+}
+
+/* ── Paper: warm light reading theme ───────────────────────────────── */
+[data-theme="paper"] {
+  color-scheme: light;
+  --bg: #f5f0e6;
+  --bg-soft: #ebe5d8;
+  --panel: rgba(255, 251, 243, 0.82);
+  --panel-strong: rgba(255, 252, 246, 0.94);
+  --line: rgba(120, 90, 40, 0.18);
+  --line-strong: rgba(100, 72, 28, 0.30);
+  --text: #2e2516;
+  --muted: #756647;
+  --accent: #9a6a1f;
+  --accent-soft: rgba(154, 106, 31, 0.12);
+  --shadow-lg: 0 24px 70px rgba(80, 60, 20, 0.18);
+
+  --success: #1f9d6b;
+  --success-soft: rgba(31, 157, 107, 0.14);
+  --danger: #d23a3a;
+  --danger-soft: rgba(210, 58, 58, 0.12);
+  --warning: #c47d10;
+  --warning-soft: rgba(196, 125, 16, 0.14);
+  --info: #2f6fb3;
+  --info-soft: rgba(47, 111, 179, 0.12);
+  --purple: #7c54b8;
+  --purple-soft: rgba(124, 84, 184, 0.12);
+
+  --success-rgb: 31, 157, 107;
+  --danger-rgb: 210, 58, 58;
+  --warning-rgb: 196, 125, 16;
+  --info-rgb: 47, 111, 179;
+  --purple-rgb: 124, 84, 184;
+  --accent-rgb: 154, 106, 31;
+  --muted-rgb: 117, 102, 71;
+  --text-rgb: 46, 37, 22;
+  --bg-rgb: 245, 240, 230;
+
+  --input-bg: rgba(255, 252, 246, 0.92);
+
+  --spinner-base: rgba(120, 90, 40, 0.3);
+
+  --surface: rgba(0, 0, 0, 0.025);
+  --surface-hover: rgba(0, 0, 0, 0.04);
+
+  --scrollbar-thumb: rgba(120, 90, 40, 0.4);
+  --scrollbar-track: rgba(235, 229, 216, 0.9);
+  --shell-bg:
+    linear-gradient(180deg, rgba(0,0,0,0.012), transparent 12%),
+    radial-gradient(circle at top left, rgba(196, 145, 60, 0.10), transparent 28%),
+    radial-gradient(circle at right, rgba(154, 106, 31, 0.08), transparent 24%);
+  --html-bg:
+    radial-gradient(circle at top, rgba(196, 145, 60, 0.12), transparent 24%),
+    radial-gradient(circle at 82% 12%, rgba(154, 106, 31, 0.10), transparent 22%),
+    linear-gradient(180deg, #f7f2e8 0%, #f3ecdf 38%, #f8f3ea 100%);
+  --selection-bg: rgba(154, 106, 31, 0.28);
+  --selection-fg: #2e2516;
+  --grid-overlay-opacity: 0.05;
+  --grain-overlay-opacity: 0.03;
+
+  --accent-gradient: linear-gradient(180deg, rgba(154, 106, 31, 0.18), rgba(120, 84, 28, 0.10));
+  --accent-soft-hover: rgba(154, 106, 31, 0.2);
+  --accent-glow-a: rgba(154, 106, 31, 0.12);
+  --accent-glow-b: rgba(120, 84, 28, 0.14);
+  --badge-bg: rgba(46, 37, 22, 0.75);
+  --badge-fg: #ece2c9;
+  --chip-bg: rgba(0, 0, 0, 0.07);
 }
 
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(214, 165, 93, 0.5) rgba(19, 17, 14, 0.9);
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   box-sizing: border-box;
 }
 
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
 html {
-  background:
-    radial-gradient(circle at top, rgba(159, 91, 82, 0.18), transparent 24%),
-    radial-gradient(circle at 82% 12%, rgba(214, 165, 93, 0.16), transparent 22%),
-    linear-gradient(180deg, #090806 0%, #0d0b08 38%, #070605 100%);
+  background: var(--html-bg);
+  background-attachment: fixed;
 }
 
 body {
@@ -68,13 +295,31 @@ body {
 }
 
 ::selection {
-  background: rgba(214, 165, 93, 0.32);
-  color: #140f09;
+  background: var(--selection-bg);
+  color: var(--selection-fg);
 }
+
 
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* Native <select> popup lists: options inherit the select's own text color
+   (e.g. gold/warning accents) but the popup background may stay default
+   white in some browsers → unreadable "gold on white". Pin both colors to
+   theme tokens so every dropdown list follows the active theme. */
+select option {
+  background-color: var(--bg-soft);
+  color: var(--text);
+}
+/* Selected row: Chrome paints its own system highlight over a plain
+   background-color, so overlay a gradient (gradients always win) to keep
+   the row on-theme instead of pale system blue with our light text. */
+select option:checked {
+  background-color: var(--bg-soft);
+  background-image: linear-gradient(0deg, var(--accent-soft), var(--accent-soft));
+  color: var(--text);
 }
 
 body::before {
@@ -82,7 +327,7 @@ body::before {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  opacity: 0.2;
+  opacity: var(--grid-overlay-opacity);
   background-image:
     linear-gradient(rgba(255,255,255,0.03) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255,255,255,0.02) 1px, transparent 1px);
@@ -95,13 +340,14 @@ body::after {
   position: fixed;
   inset: 0;
   pointer-events: none;
-  opacity: 0.08;
+  opacity: var(--grain-overlay-opacity);
   background:
     radial-gradient(circle at 20% 20%, rgba(255,255,255,0.9) 0 0.6px, transparent 0.7px),
     radial-gradient(circle at 60% 70%, rgba(255,255,255,0.75) 0 0.7px, transparent 0.8px),
     radial-gradient(circle at 80% 30%, rgba(255,255,255,0.85) 0 0.6px, transparent 0.7px);
   background-size: 170px 170px, 210px 210px, 260px 260px;
 }
+
 
 #root {
   min-height: 100vh;
@@ -147,13 +393,6 @@ body::after {
   padding-bottom: env(safe-area-inset-bottom, 0);
 }
 
-/* Extra bottom padding on mobile to avoid bottom nav overlap */
-@media (max-width: 767px) {
-  main {
-    padding-bottom: 5rem;
-  }
-}
-
 /* Progress bar GPU-accelerated animation */
 .progress-bar-fill {
   transform-origin: left;
@@ -170,8 +409,8 @@ body::after {
 /* View Transitions API — cross-fade between views */
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 200ms;
-  animation-timing-function: ease;
+  animation-duration: var(--dur-2);
+  animation-timing-function: var(--ease-standard);
 }
 
 ::view-transition-old(root) {
@@ -200,10 +439,7 @@ body::after {
 .archive-shell {
   position: relative;
   min-height: 100vh;
-  background:
-    linear-gradient(180deg, rgba(255,255,255,0.02), transparent 12%),
-    radial-gradient(circle at top left, rgba(159, 91, 82, 0.13), transparent 28%),
-    radial-gradient(circle at right, rgba(214, 165, 93, 0.12), transparent 24%);
+  background: var(--shell-bg);
 }
 
 .archive-shell::before {
@@ -231,6 +467,7 @@ body::after {
   box-shadow: var(--shadow-lg);
   backdrop-filter: blur(18px);
 }
+@supports not (backdrop-filter: blur(1px)) { .editorial-panel { background: var(--panel-strong); } }
 
 .editorial-title {
   font-family: 'Ibarra Real Nova', 'Noto Serif SC', serif;
@@ -249,9 +486,140 @@ body::after {
   background: linear-gradient(90deg, transparent, var(--line-strong), transparent);
 }
 
+/* Translucent chip overlaid on images/video — theme-aware with guaranteed-contrast fg */
+.badge-overlay {
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  backdrop-filter: blur(4px);
+}
+
+/* ── Interaction primitives ─────────────────────────────────────────── */
+
+/* Tabular numerals for counts, scores, pagination */
+.numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard hint chip */
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.35rem;
+  padding: 0.18rem 0.38rem;
+  border-radius: 6px;
+  border: 1px solid var(--line-strong);
+  background: var(--chip-bg);
+  color: var(--muted);
+  font-size: 0.66rem;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.04em;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+/* Shared button base — pair with Tailwind padding/text-size at the callsite */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  transition: background var(--dur-2) var(--ease-standard),
+    border-color var(--dur-2) var(--ease-standard),
+    color var(--dur-2) var(--ease-standard),
+    transform var(--dur-1) var(--ease-standard),
+    box-shadow var(--dur-2) var(--ease-standard);
+}
+.btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--line-strong);
+}
+.btn:active {
+  transform: scale(0.97);
+}
+.btn-primary {
+  background: var(--accent-soft);
+  border-color: var(--line-strong);
+}
+.btn-primary:hover {
+  background: var(--accent-soft-hover);
+  border-color: var(--accent);
+}
+
+/* Press feedback for icon buttons and other tappable elements */
+.press {
+  transition: transform var(--dur-1) var(--ease-standard),
+    color var(--dur-2) var(--ease-standard),
+    background var(--dur-2) var(--ease-standard),
+    border-color var(--dur-2) var(--ease-standard),
+    opacity var(--dur-2) var(--ease-standard);
+}
+.press:active {
+  transform: scale(0.94);
+}
+
+/* Quiet content card */
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+}
+
+/* Hover lift for media cards */
+.lift {
+  transition: transform var(--dur-3) var(--ease-emph), box-shadow var(--dur-3) var(--ease-emph);
+}
+.lift:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+/* Image zoom-on-hover — wrapper whose child img/video fills it */
+.zoom > img,
+.zoom > video {
+  transition: transform var(--dur-3) var(--ease-emph);
+}
+.zoom:hover > img,
+.zoom:hover > video {
+  transform: scale(1.03);
+}
+
+/* Skeleton shimmer — richer alternative to plain animate-pulse */
+@keyframes skeleton-sweep {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+.skeleton {
+  background: linear-gradient(100deg, var(--surface) 42%, var(--surface-hover) 50%, var(--surface) 58%);
+  background-size: 200% 100%;
+  animation: skeleton-sweep var(--skeleton-speed) linear infinite;
+}
+
+/* Entrance rise for panels/cards appearing on screen */
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.rise-in {
+  animation: rise-in var(--dur-3) var(--ease-emph) both;
+}
+
+/* Lightbox / modal entrance */
+@keyframes lightbox-in {
+  from { opacity: 0; transform: scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+.lightbox-in {
+  animation: lightbox-in var(--dur-3) var(--ease-emph) both;
+}
+
 @media (max-width: 767px) {
   :root {
-    --header-height: 72px;
+    --header-height: 56px;
   }
 
   .archive-shell::before,

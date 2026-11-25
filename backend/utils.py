@@ -1,6 +1,7 @@
 """Pure utility functions for the Sieve backend."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
@@ -10,7 +11,7 @@ from functools import wraps
 from pathlib import Path
 
 from fastapi import Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 import state
 from config import CRAWLER_DIR
@@ -116,8 +117,19 @@ async def _range_file_response(file_path: Path, request: Request) -> StreamingRe
             range_spec = range_spec[6:]
         try:
             parts = range_spec.split("-", 1)
-            start = int(parts[0]) if parts[0] else 0
-            end = int(parts[1]) if parts[1] else file_size - 1
+            if not parts[0]:
+                # Suffix range "bytes=-N": the LAST N bytes of the file.
+                suffix_len = int(parts[1])
+                if suffix_len <= 0:
+                    return Response(
+                        status_code=416,
+                        headers={"Content-Range": f"bytes */{file_size}"},
+                    )
+                start = max(0, file_size - suffix_len)
+                end = file_size - 1
+            else:
+                start = int(parts[0])
+                end = int(parts[1]) if parts[1] else file_size - 1
         except (ValueError, IndexError):
             return FileResponse(file_path, headers=fallback_headers)
         if start < 0 or start >= file_size or end < start:
@@ -151,6 +163,20 @@ async def _range_file_response(file_path: Path, request: Request) -> StreamingRe
 
     headers = fallback_headers
     return FileResponse(file_path, headers=headers)
+
+
+def absolute_cache_relpath(source_path: Path, suffix: str) -> Path:
+    """Cache-relative path for a source stored as an absolute filesystem path.
+
+    Stored ``file_path`` values are either crawler-relative (``downloads/...``)
+    or absolute (``/mnt/nas_booru/downloads/...``). Relative ones mirror their
+    source tree inside a cache directory; absolute ones cannot (joining them
+    onto a cache root would discard that root) and so are sharded by a digest of
+    the resolved source path instead. Shared by the thumbnail and animation
+    caches so both key the same source file identically.
+    """
+    digest = hashlib.sha256(str(source_path.resolve()).encode("utf-8")).hexdigest()
+    return Path("_absolute") / digest[:2] / (digest + suffix)
 
 
 def _read_novel_meta(file_path: str, include_text: bool = False) -> dict:

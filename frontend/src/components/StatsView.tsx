@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import Spinner from './Spinner'
+import EmptyState from './EmptyState'
 import {
   fetchStats,
   fetchAutoTagsStats,
@@ -36,36 +37,75 @@ export default function StatsView() {
   const [visionModels, setVisionModels] = useState<ModelsResponse | null>(null)
   const [compareStats, setCompareStats] = useState<CompareStatsResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState(false)
 
-  // Four near-identical poll loops, now driven by a single hook.
-  // Polling cadence (3000ms) and side-effects match the pre-refactor behaviour
-  // exactly; only retrain has a post-completion model refresh.
+  // Four near-identical poll loops, driven by a single hook. Each onStop
+  // notifies the user and refreshes the stats its task affects — otherwise
+  // the page numbers stay stale after a background job finishes.
   const retrain = useTaskPoller<MLTaskStatus>({
     statusFn: fetchRetrainStatus,
     label: 'retrain',
-    onStop: () => {
-      // Refresh model info after completion (mirrors the original pollRetrain).
+    onStop: (s) => {
       fetchMLModels().then(m => setMlModels(m)).catch(() => {})
+      if (s.exit_code === 0 && !s.reload_error) {
+        toast('XGBoost 重训完成，模型已热加载', 'success')
+      } else {
+        toast(s.reload_error ? `训练完成但模型重载失败：${s.reload_error}` : `训练失败 (exit ${s.exit_code})`, 'error')
+      }
     },
   })
-  const pack = useTaskPoller<MLTaskStatus>({ statusFn: fetchPackStatus, label: 'pack' })
-  const vscore = useTaskPoller<MLTaskStatus>({ statusFn: fetchVisionScoreStatus, label: 'vscore' })
-  const tagTrain = useTaskPoller<MLTaskStatus>({ statusFn: fetchTagTrainStatus, label: 'tag-train' })
+  const pack = useTaskPoller<MLTaskStatus>({
+    statusFn: fetchPackStatus,
+    label: 'pack',
+    onStop: (s) => {
+      if (s.exit_code === 0) toast('数据集打包完成', 'success')
+      else toast(`打包失败 (exit ${s.exit_code})`, 'error')
+    },
+  })
+  const vscore = useTaskPoller<MLTaskStatus>({
+    statusFn: fetchVisionScoreStatus,
+    label: 'vscore',
+    onStop: (s) => {
+      // Scoring changes per-model coverage/averages and model metadata.
+      fetchVisionScoreCompareStats().then(st => setCompareStats(st)).catch(() => {})
+      fetchVisionModels().then(m => setVisionModels(m)).catch(() => {})
+      if (s.exit_code === 0) toast('视觉评分完成', 'success')
+      else toast(`视觉评分失败 (exit ${s.exit_code})`, 'error')
+    },
+  })
+  const tagTrain = useTaskPoller<MLTaskStatus>({
+    statusFn: fetchTagTrainStatus,
+    label: 'tag-train',
+    onStop: (s) => {
+      // Auto-tagging progress/tags on this page come from autotags stats.
+      fetchAutoTagsStats().then(st => setAutoTagsStats(st)).catch(() => {})
+      if (s.exit_code === 0) toast('同步打标完成', 'success')
+      else toast(`打标失败 (exit ${s.exit_code})`, 'error')
+    },
+  })
 
-  useEffect(() => {
-    Promise.all([
-      fetchStats().then(s => setStats(s)).catch(() => {}),
+  const loadAll = useCallback(async () => {
+    setLoading(true)
+    setLoadError(false)
+    // Fire all five requests concurrently; only the primary stats fetch gates
+    // the error state, the rest are best-effort (as before).
+    await Promise.all([
+      fetchStats().then(s => setStats(s)).catch(() => setLoadError(true)),
       fetchAutoTagsStats().then(s => setAutoTagsStats(s)).catch(() => {}),
       fetchMLModels().then(m => setMlModels(m)).catch(() => {}),
       fetchVisionModels().then(m => setVisionModels(m)).catch(() => {}),
       fetchVisionScoreCompareStats().then(s => setCompareStats(s)).catch(() => {}),
-    ]).finally(() => setLoading(false))
+    ])
+    setLoading(false)
   }, [])
+
+  useEffect(() => { loadAll() }, [loadAll])
 
   const handleRetrain = useCallback(async () => {
     try {
       const res = await startRetrainXGBoost()
       if (res.status === 'started') {
+        toast('重训已启动', 'success')
         retrain.setStatus({ running: true, finished: false, exit_code: null, log: '' })
         retrain.start()
       } else if (res.status === 'already_running') {
@@ -91,6 +131,7 @@ export default function StatsView() {
     try {
       const res = await startPackDataset(maxSize)
       if (res.status === 'started') {
+        toast('数据打包已启动', 'success')
         pack.setStatus({ running: true, finished: false, exit_code: null, log: '' })
         pack.start()
       } else if (res.status === 'already_running') {
@@ -103,6 +144,7 @@ export default function StatsView() {
     try {
       const res = await startTagTrain()
       if (res.status === 'started') {
+        toast('自动打标训练已启动', 'success')
         tagTrain.setStatus({ running: true, finished: false, exit_code: null, log: '' })
         tagTrain.start()
       } else if (res.status === 'already_running') {
@@ -111,11 +153,28 @@ export default function StatsView() {
     } catch (e) { console.error('tag-train start failed:', e); toast('打标启动失败', 'error') }
   }, [tagTrain])
 
-  if (loading || !stats) {
+
+  if (loading) {
     return (
       <div className="flex h-64 items-center justify-center text-[var(--muted)]">
         <Spinner />
       </div>
+    )
+  }
+
+  if (loadError || !stats) {
+    return (
+      <EmptyState
+        title="统计数据加载失败"
+        action={
+          <button
+            onClick={loadAll}
+            className="btn btn-primary px-4 py-2 text-sm"
+          >
+            重新加载
+          </button>
+        }
+      />
     )
   }
 

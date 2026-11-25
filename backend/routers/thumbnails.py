@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import os
 from pathlib import Path
 
@@ -8,7 +7,7 @@ from fastapi.responses import FileResponse
 
 import state
 from services import ugoira_service
-from utils import _range_file_response
+from utils import _range_file_response, absolute_cache_relpath
 
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".avif"}
 _ARCHIVE_EXTS = {".zip", ".rar", ".7z", ".gz", ".tar", ".bz2"}
@@ -67,8 +66,7 @@ def _thumb_cache_base(file_path: str, source_path: Path) -> Path:
         ):
             return candidate
 
-    digest = hashlib.sha256(str(source_path.resolve()).encode("utf-8")).hexdigest()
-    return state.THUMBS_DIR / "_absolute" / digest[:2] / (digest + source_path.suffix.lower())
+    return state.THUMBS_DIR / absolute_cache_relpath(source_path, source_path.suffix.lower())
 
 
 def _find_cached_thumb(thumb_base: Path) -> Path | None:
@@ -98,7 +96,7 @@ async def serve_thumbnail(file_path: str, request: Request):
         return await _range_file_response(source_path, request)
 
     # Check cached thumbnail (try both original ext and .jpg)
-    thumb_base = _thumb_cache_base(file_path, source_path)
+    thumb_base = await asyncio.to_thread(_thumb_cache_base, file_path, source_path)
     cached_thumb = await asyncio.to_thread(_find_cached_thumb, thumb_base)
     if cached_thumb is not None:
         return FileResponse(

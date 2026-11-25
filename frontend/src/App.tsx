@@ -144,10 +144,12 @@ export default function App() {
       } else if (e.key === 'j' || e.key === 'J') {
         if (view === 'gallery' && galleryMode === 'paged' && currentPage < pages) {
           loadImages(currentPage + 1)
+          window.scrollTo({ top: 0, behavior: 'auto' })
         }
       } else if (e.key === 'k' || e.key === 'K') {
         if (view === 'gallery' && galleryMode === 'paged' && currentPage > 1) {
           loadImages(currentPage - 1)
+          window.scrollTo({ top: 0, behavior: 'auto' })
         }
       } else if (e.key === 'Escape' && view === 'novels' && selectedNovel) {
         setSelectedNovel(null)
@@ -227,7 +229,7 @@ export default function App() {
   // Filter change handlers — wrap each to also clear the gallery list and bounce to page 1.
   const handleSourceChangeWrapped = useCallback((s: string) => { handleSourceChange(s); resetAndReload() }, [handleSourceChange, resetAndReload])
   const handleDateChangeWrapped = useCallback((d: string) => { handleDateChange(d); resetAndReload() }, [handleDateChange, resetAndReload])
-  const handleMediaChangeWrapped = useCallback((m: string) => { handleMediaChange(m as '' | 'image' | 'video'); resetAndReload() }, [handleMediaChange, resetAndReload])
+  const handleMediaChangeWrapped = useCallback((m: MediaFilter) => { handleMediaChange(m); resetAndReload() }, [handleMediaChange, resetAndReload])
   const handleSortChangeWrapped = useCallback((s: string) => { handleSortChange(s); resetAndReload() }, [handleSortChange, resetAndReload])
 
   const handleGalleryModeChangeWrapped = useCallback((mode: GalleryMode) => {
@@ -245,11 +247,23 @@ export default function App() {
   }, [handleSourceChange, handleDateChange, handleMediaChange, handleSortChange, setSearchQuery, resetAndReload])
 
   const closeLightbox = useCallback(() => setLightboxImage(null), [])
-  const handlePageChange = useCallback((p: number) => loadImages(p), [loadImages])
-  const handleNovelBack = useCallback(() => setSelectedNovel(null), [])
+  // Paged navigation starts each page at the top — otherwise clicking "next
+  // page" from the bottom of the viewport leaves the reader at the bottom of
+  // the new page.
+  const handlePageChange = useCallback((p: number) => {
+    loadImages(p)
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [loadImages])
+  const handleNovelBack = useCallback(() => {
+    setSelectedNovel(null)
+    window.scrollTo({ top: 0, behavior: 'auto' })
+  }, [])
   const handleNovelSelect = useCallback((n: NovelItem) => {
     pendingNovelIdRef.current = null
     setSelectedNovel(n)
+    // No scroll reset here: NovelReader owns the reading position (saved-position
+    // restore, or top when none). Scrolling here would fire a scroll event that
+    // its save-listener writes over the saved position before restore reads it.
   }, [])
 
   return (
@@ -364,28 +378,28 @@ export default function App() {
             </main>
           )}
           {view === 'labeler' && (
-            <main>
+            <main id="main-content">
               <Suspense fallback={suspenseFallback}>
                 <Labeler />
               </Suspense>
             </main>
           )}
           {view === 'danbooru' && (
-            <main>
+            <main id="main-content">
               <Suspense fallback={suspenseFallback}>
                 <DanbooruLabeler />
               </Suspense>
             </main>
           )}
           {view === 'artists' && (
-            <main>
+            <main id="main-content">
               <Suspense fallback={suspenseFallback}>
                 <ArtistPool />
               </Suspense>
             </main>
           )}
           {view === 'stats' && (
-            <main>
+            <main id="main-content">
               <Suspense fallback={suspenseFallback}>
                 <StatsView />
               </Suspense>

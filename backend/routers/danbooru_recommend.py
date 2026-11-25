@@ -66,8 +66,12 @@ async def danbooru_recommended(
             req_params["rating"] = rating
         try:
             resp = await client.get("/search", params=req_params)
-            return resp.json().get("results", [])
-        except httpx.HTTPError:
+            resp.raise_for_status()
+            data = resp.json()
+            if not isinstance(data, dict):
+                return []
+            return data.get("results") or []
+        except (httpx.HTTPError, ValueError):
             return []
 
     page_results = await asyncio.gather(*[_fetch_page(p) for p in range(1, fetch_pages + 1)])

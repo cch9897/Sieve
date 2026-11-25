@@ -104,6 +104,11 @@ def patch_config(tmp_crawler, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LABELS_DB_PATH", tmp_path / "labels.db")
     monkeypatch.setattr(config, "DANBOORU_LABELS_DB_PATH", tmp_path / "danbooru_labels.db")
     monkeypatch.setattr(config, "DANBOORU_LIKES_DIR", tmp_path / "danbooru_liked")
+    # Hermetic tests: never reach the live DanbooruFinder. Port 1 is closed, so
+    # any un-mocked request fails fast with httpx.ConnectError (an HTTPError),
+    # which the routers handle as offline/502. Tests that need upstream data
+    # inject an httpx.MockTransport client instead.
+    monkeypatch.setattr(config, "DANBOORU_API", "http://127.0.0.1:1")
     monkeypatch.setattr(config, "PREFERENCE_MODEL_PATH", tmp_path / "nonexistent.joblib")
     monkeypatch.setattr(config, "CNN_MODEL_PATH", tmp_path / "nonexistent.pt")
     monkeypatch.setattr(config, "CANDIDATES_DB_PATH", tmp_path / "candidates.db")
@@ -174,7 +179,13 @@ def reset_state(monkeypatch):
     monkeypatch.setattr(state, "_labels_pool", None)
     monkeypatch.setattr(state, "_danbooru_labels_pool", None)
     monkeypatch.setattr(state, "_candidates_pool", None)
+    monkeypatch.setattr(state, "_artist_images_pool", None)
     monkeypatch.setattr(state, "_danbooru_client", None)
+    monkeypatch.setattr(state, "_retrain_reload_error", None)
+    # Artist-pool phash dedup caches (routers/artist.py)
+    monkeypatch.setattr(state, "_phash_matrix", None)
+    monkeypatch.setattr(state, "_phash_loaded_at", 0.0)
+    monkeypatch.setattr(state, "_pool_phash_matrix", None)
     # Clear the novel metadata cache so files from a previous tmpdir
     # do not bleed into the current test's results.
     state._novel_meta_cache.clear()
@@ -188,6 +199,14 @@ async def app(patch_config, init_databases, reset_state):
 
     import state
     from database import get_sync_db
+    from routers.danbooru_labeler import _danbooru_labeler_stats_cached
+    from routers.images import _images_total, _liked_total
+
+    # Module-level TTL caches hold results computed against the previous
+    # test's tmp db — clear them so counts/stats cannot bleed across tests.
+    await _images_total.cache_clear()
+    await _liked_total.cache_clear()
+    await _danbooru_labeler_stats_cached.cache_clear()
 
     @asynccontextmanager
     async def test_lifespan(app):

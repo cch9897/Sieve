@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useState, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning'
 
@@ -12,16 +12,15 @@ interface ToastContextValue {
   toast: (message: string, kind?: ToastKind) => void
 }
 
-const ToastContext = createContext<ToastContextValue | null>(null)
+export const ToastContext = createContext<ToastContextValue | null>(null)
 
 let nextId = 1
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([])
-
   const toast = useCallback((message: string, kind: ToastKind = 'info') => {
     const id = nextId++
-    setToasts(prev => [...prev, { id, kind, message }])
+    setToasts(prev => [...prev.slice(-4), { id, kind, message }])
     window.setTimeout(() => {
       setToasts(prev => prev.filter(t => t.id !== id))
     }, 3500)
@@ -31,11 +30,15 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts(prev => prev.filter(t => t.id !== id))
   }, [])
 
+  // Stable identity: toast pop/dismiss re-renders must not re-render the
+  // whole consuming tree (toast is a stable useCallback([]) reference).
+  const value = useMemo(() => ({ toast }), [toast])
+
   return (
-    <ToastContext.Provider value={{ toast }}>
+    <ToastContext.Provider value={value}>
       {children}
       <div
-        className="fixed bottom-20 right-4 z-[60] flex flex-col gap-2 md:bottom-6"
+        className="fixed right-4 top-[calc(var(--header-height)+12px)] z-[60] flex flex-col gap-2"
         role="region"
         aria-label="通知"
         aria-live="polite"
@@ -44,12 +47,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           <div
             key={t.id}
             className={[
-              'flex items-center gap-3 rounded-ed-md border px-4 py-3 text-sm shadow-lg shadow-black/30 backdrop-blur-md transition-all duration-300',
-              'animate-[slide-in_0.2s_ease]',
-              t.kind === 'success' ? 'border-[var(--success)]/30 bg-[rgba(16,42,32,0.92)] text-[var(--success)]'
-                : t.kind === 'error' ? 'border-[var(--danger)]/30 bg-[rgba(42,16,16,0.92)] text-[var(--danger)]'
-                : t.kind === 'warning' ? 'border-[var(--warning)]/30 bg-[rgba(42,34,12,0.92)] text-[var(--warning)]'
-                : 'border-[var(--line-strong)] bg-[var(--panel-strong)] text-[var(--text)]',
+              'rise-in flex items-center gap-3 rounded-ed-md border border-[var(--line)] border-l-[3px] px-4 py-3 text-sm shadow-[var(--shadow-md)] backdrop-blur-md',
+              t.kind === 'success' ? 'border-l-[var(--success)] bg-[var(--success-soft)] text-[var(--success)]'
+                : t.kind === 'error' ? 'border-l-[var(--danger)] bg-[var(--danger-soft)] text-[var(--danger)]'
+                : t.kind === 'warning' ? 'border-l-[var(--warning)] bg-[var(--warning-soft)] text-[var(--warning)]'
+                : 'border-l-[var(--info)] bg-[var(--info-soft)] text-[var(--info)]',
             ].join(' ')}
           >
             <span aria-hidden="true">

@@ -1,0 +1,14 @@
+[Unit]
+Description=Scheduled Sieve incremental vision scoring
+
+[Timer]
+# 04:00 daily: after 01:00 crawler and 03:00 auto-tagger, before 04:30/04:45 exports.
+OnCalendar=*-*-* 04:00:00
+# 16:00 daily: lightweight afternoon catch-up for daytime downloads (no-op if none).
+OnCalendar=*-*-* 16:00:00
+Persistent=true
+RandomizedDelaySec=2m
+Unit=sieve-vision-score.service
+
+[Install]
+WantedBy=timers.target

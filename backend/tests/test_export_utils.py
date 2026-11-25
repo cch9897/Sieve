@@ -273,3 +273,75 @@ async def test_stream_and_cleanup_handles_missing_file_silently(tmp_path):
     with pytest.raises(FileNotFoundError):
         async for _chunk in stream_and_cleanup(str(bogus)):
             pass  # pragma: no cover
+
+
+# ---------------------------------------------------------------------------
+# Content-Disposition filename sanitization (export_service)
+# ---------------------------------------------------------------------------
+
+
+def test_safe_download_filename_strips_unsafe_chars():
+    from services.export_service import _safe_download_filename
+
+    out = _safe_download_filename('booru_liked_a"b\r\nX-Spam: yes_5imgs.zip')
+    assert '"' not in out and "\r" not in out and "\n" not in out
+    assert out.endswith(".zip")
+    assert out == "booru_liked_a_b__X-Spam__yes_5imgs.zip"
+
+
+def test_safe_download_filename_empty_and_extensionless():
+    from services.export_service import _safe_download_filename
+
+    assert _safe_download_filename('"""') == "export.zip"
+    assert _safe_download_filename("booru_liked_3imgs") == "booru_liked_3imgs.zip"
+    assert len(_safe_download_filename("x" * 500 + ".zip")) <= 124
+
+
+@pytest.mark.asyncio
+async def test_build_export_zip_sanitizes_header():
+    from services.export_service import build_export_zip
+
+    response, packed, skipped = await build_export_zip(
+        [],
+        max_size=0,
+        fetch_bytes=lambda item: (None, "jpg"),
+        arcname_fn=lambda item, ext: "unused",
+        meta_fn=lambda item, arcname, ext: {},
+        download_filename='evil"name.zip',
+        rename_after=lambda p, s: 'booru_liked_tag"with\r\ninjection_0imgs.zip',
+    )
+    assert packed == 0
+    cd = response.headers["content-disposition"]
+    fname = cd.split('filename="', 1)[1].rstrip('"')
+    assert '"' not in fname and "\r" not in fname and "\n" not in fname
+    assert fname.endswith(".zip")
+    # Drain the stream so the temp file is cleaned up (mirrors a real download).
+    async for _chunk in response.body_iterator:
+        pass
+
+
+@pytest.mark.asyncio
+async def test_build_zip_failure_cleans_temp_file(tmp_path, monkeypatch):
+    """An exception mid-build must close the fd and unlink the temp archive."""
+    import export_utils
+
+    real = export_utils.tempfile.NamedTemporaryFile
+    monkeypatch.setattr(
+        export_utils.tempfile,
+        "NamedTemporaryFile",
+        lambda **kw: real(dir=str(tmp_path), **{k: v for k, v in kw.items() if k != "dir"}),
+    )
+
+    def boom(item):
+        raise RuntimeError("fetch failed")
+
+    with pytest.raises(RuntimeError):
+        await build_zip_to_temp(
+            [1],
+            max_size=0,
+            fetch_bytes=boom,
+            arcname_fn=lambda i, e: "x",
+            meta_fn=lambda i, a, e: {},
+            download_filename="x.zip",
+        )
+    assert list(tmp_path.iterdir()) == []

@@ -267,8 +267,8 @@ async def real_ml_client(app, tmp_path, monkeypatch):
         for key in state._subprocesses
     }
     monkeypatch.setattr(state, "_subprocesses", managers)
-    # The last reload outcome is module state; never inherit it from another test.
-    monkeypatch.setattr(ml_ops, "_retrain_reload_error", None)
+    # The last reload outcome lives in state; never inherit it from another test.
+    monkeypatch.setattr(state, "_retrain_reload_error", None)
 
     app.include_router(ml_ops.router)
     transport = ASGITransport(app=app)

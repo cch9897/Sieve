@@ -28,6 +28,10 @@ _active_model: str | None = None
 _active_model_lock = threading.Lock()
 _loaded_model_key: str | None = None
 
+# Outcome of the one-shot XGBoost hot reload after a successful retrain run
+# (written/read by routers/ml_ops.py via attribute access).
+_retrain_reload_error: str | None = None
+
 # ---------------------------------------------------------------------------
 # Media type constants
 # ---------------------------------------------------------------------------
@@ -99,6 +103,7 @@ PACK_LOG_PATH = Path(__file__).parent / "pack.log"
 
 VSCORE_SCRIPT = Path(__file__).parent / "score_crawler.py"
 VSCORE_LOG_PATH = Path(__file__).parent / "vision_score.log"
+VSCORE_ARTIST_LOG_PATH = Path(__file__).parent / "vision_score_artist.log"
 
 TAG_TRAIN_SCRIPT = PROJECT_ROOT / "classifier" / "tag_liked_t2i.py"
 TAG_TRAIN_LOG_PATH = Path(__file__).parent / "tag_train.log"
@@ -138,6 +143,11 @@ _subprocesses: dict[str, ManagedSubprocess] = {
         log_path=VSCORE_LOG_PATH,
         pgrep_pattern="score_crawler.py",
     ),
+    "vscore_artist": ManagedSubprocess(
+        name="vscore_artist",
+        log_path=VSCORE_ARTIST_LOG_PATH,
+        pgrep_pattern="score_crawler.py.*--pool artist",
+    ),
     "tag_train": ManagedSubprocess(
         name="tag_train",
         log_path=TAG_TRAIN_LOG_PATH,
@@ -162,6 +172,7 @@ _db_pool = None  # aiosqlite.Connection for dedup.db (read-only)
 _labels_pool = None  # aiosqlite.Connection for labels.db
 _danbooru_labels_pool = None  # aiosqlite.Connection for danbooru_labels.db
 _candidates_pool = None  # aiosqlite.Connection for candidates.db (lazy; raises if file missing)
+_artist_images_pool = None  # aiosqlite.Connection for artist_images.db
 
 # ---------------------------------------------------------------------------
 # Danbooru HTTP client (managed by database.py)
@@ -194,6 +205,16 @@ def _remove_background_task(task):
 _novel_meta_cache: OrderedDict = OrderedDict()
 _NOVEL_CACHE_TTL = 300
 _NOVEL_CACHE_MAX = 2000
+
+# ---------------------------------------------------------------------------
+# Artist-pool perceptual-hash dedup caches (managed by routers/artist.py)
+# ---------------------------------------------------------------------------
+
+_phash_matrix = None  # np.uint8 (N, 256) main-pool packed bits
+_phash_loaded_at = 0.0
+_phash_lock = threading.Lock()
+_pool_phash_matrix = None  # np.uint8 (N, 256) artist-pool packed bits
+_pool_phash_lock = threading.Lock()
 
 # ---------------------------------------------------------------------------
 # Helper functions that only read global state

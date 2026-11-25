@@ -1,0 +1,19 @@
+[Unit]
+Description=Sieve incremental vision scoring (active model / Feature Store)
+Documentation=file:%h/projects/booru-gallery/AGENTS.md
+After=mnt-nas_booru.mount
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/booru-gallery/backend
+EnvironmentFile=%h/projects/booru-gallery/.env
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+ExecStart=%h/projects/booru-gallery/backend/run_score_crawler.sh
+
+# Generous RAM ceiling for PyTorch + SigLIP2 + memmap; idle priority so it never
+# interferes with interactive desktop or web serving.
+MemoryMax=16G
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=4h

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchVisionModels, setActiveModel } from '../../api'
 import { useToast } from '../../hooks/useToast'
 import { IconImage, IconPackage, IconTag } from '../icons'
@@ -39,7 +39,17 @@ export default function ModelManagementPanel({
   onTagTrain,
 }: ModelManagementPanelProps) {
   const [activating, setActivating] = useState(false)
+  const [logsCollapsed, setLogsCollapsed] = useState(false)
+  const prevAnyRunning = useRef(false)
   const { toast } = useToast()
+
+  const anyRunning = Boolean(retrainStatus?.running || packStatus?.running || vscoreStatus?.running || tagTrainStatus?.running)
+  // Auto-collapse logs once every task finishes so they don't dominate the
+  // page; the user can re-expand them with the toggle.
+  useEffect(() => {
+    if (prevAnyRunning.current && !anyRunning) setLogsCollapsed(true)
+    prevAnyRunning.current = anyRunning
+  }, [anyRunning])
   const handleActiveChange = useCallback(async (e: React.ChangeEvent<HTMLSelectElement>) => {
     setActivating(true)
     try {
@@ -137,7 +147,7 @@ export default function ModelManagementPanel({
               {mlModels.cnn.fold_aucs.length > 0 && (
                 <div className="rounded-ed-sm bg-[var(--surface)] px-3 py-2">
                   <div className="text-[var(--muted)] mb-1">Fold AUCs</div>
-                  <div className="flex gap-1.5">
+                  <div className="flex flex-wrap gap-1.5">
                     {mlModels.cnn.fold_aucs.map((auc, i) => (
                       <span key={i} className="numeric rounded-ed-sm bg-ed-info-soft px-1.5 py-0.5 font-mono text-[10px] text-ed-info">{auc.toFixed(3)}</span>
                     ))}
@@ -154,14 +164,14 @@ export default function ModelManagementPanel({
       {/* Multi-model selector & comparison */}
       {visionModels && Object.keys(visionModels.models).length > 0 && (
         <div className="mt-4 rounded-ed-md border border-[var(--line)] bg-[var(--panel-strong)] p-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-medium text-[var(--text)]">活跃模型</div>
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               {activating && (
                 <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-[var(--muted)] border-t-[var(--accent)]" aria-hidden="true" />
               )}
               <select
-                className="rounded-ed-sm border border-[var(--line)] bg-[var(--input-bg)] px-3 py-1.5 text-xs text-[var(--text)] focus:border-[var(--line-strong)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                className="min-w-0 max-w-full rounded-ed-sm border border-[var(--line)] bg-[var(--input-bg)] px-3 py-1.5 text-xs text-[var(--text)] focus:border-[var(--line-strong)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-md"
                 value={visionModels.active_model || ''}
                 onChange={handleActiveChange}
                 disabled={activating}
@@ -207,14 +217,15 @@ export default function ModelManagementPanel({
         </div>
       )}
 
-      {/* Action buttons */}
-      <div className="mt-5 grid items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
+      {/* Action buttons — 2×2 so the pack pair gets half the panel width
+          instead of a quarter (two icon+label buttons wrapped and broke height). */}
+      <div className="mt-5 grid items-start gap-4 sm:grid-cols-2">
         {/* Vision score */}
         <div>
           <button
             onClick={onVscore}
             disabled={vscoreStatus?.running}
-            className="btn h-11 w-full px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn min-h-11 w-full whitespace-nowrap px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             {vscoreStatus?.running ? (
               <span className="flex items-center justify-center gap-2">
@@ -236,7 +247,7 @@ export default function ModelManagementPanel({
             <button
               onClick={() => onPack()}
               disabled={packStatus?.running}
-              className="btn h-11 flex-1 px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn min-h-11 flex-1 whitespace-nowrap px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
               {packStatus?.running ? (
                 <span className="flex items-center justify-center gap-2">
@@ -253,7 +264,7 @@ export default function ModelManagementPanel({
             <button
               onClick={() => onPack(0)}
               disabled={packStatus?.running}
-              className="btn h-11 flex-1 px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn min-h-11 flex-1 whitespace-nowrap px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
               <span className="flex items-center justify-center gap-2">
                 <IconImage className="h-4 w-4" />
@@ -273,7 +284,7 @@ export default function ModelManagementPanel({
           <button
             onClick={onRetrain}
             disabled={retrainStatus?.running}
-            className="btn h-11 w-full px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn min-h-11 w-full whitespace-nowrap px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             {retrainStatus?.running ? (
               <span className="flex items-center justify-center gap-2">
@@ -298,7 +309,7 @@ export default function ModelManagementPanel({
           <button
             onClick={onTagTrain}
             disabled={tagTrainStatus?.running}
-            className="btn h-11 w-full px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
+            className="btn min-h-11 w-full whitespace-nowrap px-4 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-50"
           >
             {tagTrainStatus?.running ? (
               <span className="flex items-center justify-center gap-2">
@@ -323,30 +334,42 @@ export default function ModelManagementPanel({
       {/* Log output */}
       {(retrainStatus?.log || packStatus?.log || vscoreStatus?.log || tagTrainStatus?.log) && (
         <div className="mt-4 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="micro-label">任务日志</div>
+            <button
+              onClick={() => setLogsCollapsed(v => !v)}
+              aria-expanded={!logsCollapsed}
+              className="rounded-ed-sm border border-[var(--line)] px-2.5 py-1 text-xs text-[var(--muted)] transition-colors hover:border-[var(--line-strong)] hover:text-[var(--text)]"
+            >
+              {logsCollapsed ? '展开日志' : '收起日志'}
+            </button>
+          </div>
+          {!logsCollapsed && (<>
           {vscoreStatus?.log && (
             <div className="rounded-ed-md border border-[var(--line)] bg-[var(--panel-strong)] p-3">
               <div className="micro-label mb-2">视觉评分日志</div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm bg-black/30 p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{vscoreStatus.log}</pre>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm border border-[var(--line)] bg-[var(--bg-soft)] p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{vscoreStatus.log}</pre>
             </div>
           )}
           {packStatus?.log && (
             <div className="rounded-ed-md border border-[var(--line)] bg-[var(--panel-strong)] p-3">
               <div className="micro-label mb-2">打包日志</div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm bg-black/30 p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{packStatus.log}</pre>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm border border-[var(--line)] bg-[var(--bg-soft)] p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{packStatus.log}</pre>
             </div>
           )}
           {retrainStatus?.log && (
             <div className="rounded-ed-md border border-[var(--line)] bg-[var(--panel-strong)] p-3">
               <div className="micro-label mb-2">训练日志</div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm bg-black/30 p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{retrainStatus.log}</pre>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm border border-[var(--line)] bg-[var(--bg-soft)] p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{retrainStatus.log}</pre>
             </div>
           )}
           {tagTrainStatus?.log && (
             <div className="rounded-ed-md border border-[var(--line)] bg-[var(--panel-strong)] p-3">
               <div className="micro-label mb-2">打标日志</div>
-              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm bg-black/30 p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{tagTrainStatus.log}</pre>
+              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-ed-sm border border-[var(--line)] bg-[var(--bg-soft)] p-3 font-mono text-xs leading-relaxed text-[var(--muted)]">{tagTrainStatus.log}</pre>
             </div>
           )}
+          </>)}
         </div>
       )}
     </section>

@@ -21,6 +21,7 @@ _db_lock = asyncio.Lock()
 _labels_lock = asyncio.Lock()
 _danbooru_labels_lock = asyncio.Lock()
 _candidates_lock = asyncio.Lock()
+_artist_images_lock = asyncio.Lock()
 
 # ---------------------------------------------------------------------------
 # Main crawler DB pool (singleton, read-only)
@@ -78,6 +79,8 @@ def _init_labels_db():
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_image ON tags(image_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_tags_tag ON tags(tag)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_labels_verdict ON labels(verdict)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_labels_updated_at ON labels(updated_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_labels_verdict_updated_at ON labels(verdict, updated_at DESC)")
     # Vision scores table — multi-model with composite PK
     # Check if old single-PK table exists and migrate
     cur = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='vision_scores'")
@@ -116,6 +119,18 @@ def _init_labels_db():
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vision_scores_score ON vision_scores(score DESC)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vision_scores_model ON vision_scores(model_name)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_vision_scores_model_score ON vision_scores(model_name, score)")
+    # Pairwise comparisons for Bradley-Terry ranking (see routers/labeler.py /pair endpoints)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS pair_comparisons (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            winner_id INTEGER NOT NULL,
+            loser_id INTEGER NOT NULL,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            CHECK(winner_id != loser_id)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pairs_winner ON pair_comparisons(winner_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_pairs_loser ON pair_comparisons(loser_id)")
     conn.commit()
     conn.close()
 
@@ -132,7 +147,12 @@ async def get_labels_db_async() -> aiosqlite.Connection:
     if state._labels_pool is None:
         async with _labels_lock:
             if state._labels_pool is None:
-                state._labels_pool = await aiosqlite.connect(str(config.LABELS_DB_PATH))
+                # The main connection MUST be opened in URI mode: SQLite ≥3.53
+                # rejects `ATTACH 'file:...?mode=ro'` on non-URI connections
+                # ("unable to open database"). rwc keeps writable behavior
+                # identical to the previous plain-path connect.
+                labels_uri = f"file:{config.LABELS_DB_PATH}?mode=rwc"
+                state._labels_pool = await aiosqlite.connect(labels_uri, uri=True)
                 state._labels_pool.row_factory = aiosqlite.Row
                 await state._labels_pool.execute("PRAGMA journal_mode=WAL")
                 await state._labels_pool.execute("PRAGMA busy_timeout = 30000")
@@ -204,6 +224,10 @@ def _init_danbooru_labels_db():
     conn.execute("CREATE INDEX IF NOT EXISTS idx_danbooru_tags_image ON tags(image_id)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_danbooru_tags_tag ON tags(tag)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_danbooru_labels_verdict ON labels(verdict)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_danbooru_labels_updated_at ON labels(updated_at DESC)")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_danbooru_labels_verdict_updated_at ON labels(verdict, updated_at DESC)"
+    )
     conn.commit()
     conn.close()
 
@@ -248,6 +272,100 @@ async def get_candidates_db() -> aiosqlite.Connection:
                 await state._candidates_pool.execute("PRAGMA cache_size = -20000")
                 await state._candidates_pool.execute("PRAGMA mmap_size = 268435456")
     return state._candidates_pool
+
+
+# ---------------------------------------------------------------------------
+# Artist images DB (independent pool for agent-fetched per-artist images)
+# ---------------------------------------------------------------------------
+
+
+def _init_artist_images_db():
+    """Initialize the artist images database (fully independent pool).
+
+    Tables:
+      artists    — watch list the agent crawls (seeded from liked stats)
+      images     — ingested image records (sha256 + source+source_id dedup)
+      labels     — per-image liked/disliked/skipped verdicts
+      vision_scores — per-model scores (same shape as main labels.db)
+    """
+    conn = sqlite3.connect(str(config.ARTIST_IMAGES_DB_PATH))
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS artists (
+            name TEXT PRIMARY KEY,
+            liked_count INTEGER NOT NULL DEFAULT 0,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS images (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sha256 TEXT NOT NULL UNIQUE,
+            phash TEXT NOT NULL DEFAULT '',
+            artist TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            source_id TEXT NOT NULL DEFAULT '',
+            file_path TEXT NOT NULL,
+            ext TEXT NOT NULL DEFAULT '',
+            width INTEGER NOT NULL DEFAULT 0,
+            height INTEGER NOT NULL DEFAULT 0,
+            file_size INTEGER NOT NULL DEFAULT 0,
+            rating TEXT NOT NULL DEFAULT '',
+            score INTEGER,
+            tags TEXT NOT NULL DEFAULT '',
+            post_created_at TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            ingested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(source, source_id)
+        )
+    """)
+    # Migration: add phash column to pre-phash schemas
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(images)")}
+    if "phash" not in cols:
+        conn.execute("ALTER TABLE images ADD COLUMN phash TEXT NOT NULL DEFAULT ''")
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS labels (
+            image_id INTEGER PRIMARY KEY,
+            verdict TEXT NOT NULL CHECK(verdict IN ('liked', 'disliked', 'skipped')),
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS vision_scores (
+            image_id INTEGER NOT NULL,
+            model_name TEXT NOT NULL,
+            score REAL NOT NULL,
+            scored_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (image_id, model_name)
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_images_artist ON images(artist)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_images_ingested ON images(ingested_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_images_post_created ON images(post_created_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_labels_verdict ON labels(verdict)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_labels_updated ON labels(updated_at DESC)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_artist_vs_model_score ON vision_scores(model_name, score DESC)")
+    conn.commit()
+    conn.close()
+
+
+async def get_artist_images_db() -> aiosqlite.Connection:
+    if state._artist_images_pool is None:
+        async with _artist_images_lock:
+            if state._artist_images_pool is None:
+                # URI-mode main connection so future ATTACH 'file:...?mode=ro'
+                # keeps working on SQLite ≥3.53 (same pitfall as labels.db).
+                uri = f"file:{config.ARTIST_IMAGES_DB_PATH}?mode=rwc"
+                state._artist_images_pool = await aiosqlite.connect(uri, uri=True)
+                state._artist_images_pool.row_factory = aiosqlite.Row
+                await state._artist_images_pool.execute("PRAGMA journal_mode=WAL")
+                await state._artist_images_pool.execute("PRAGMA busy_timeout = 30000")
+                await state._artist_images_pool.execute("PRAGMA cache_size = -20000")
+                await state._artist_images_pool.execute("PRAGMA mmap_size = 268435456")
+    return state._artist_images_pool
 
 
 # ---------------------------------------------------------------------------

@@ -199,19 +199,20 @@ def run(batch: int = 50, sleep_sec: float = 1.0, threshold: float = 0.35, model_
     for i, (image_id, file_path) in enumerate(candidates):
         full_path = CRAWLER_DIR / file_path
         try:
-            # Skip images with too many pixels to avoid OOM
+            # Skip images with too many pixels to avoid OOM; reuse the open
+            # handle for inference instead of decoding the file twice.
             with _PILImage.open(str(full_path)) as _img:
                 _w, _h = _img.size
                 if _w * _h > 80_000_000:
                     raise ValueError(f"Image too large: {_w}x{_h} = {_w * _h} pixels")
-            rating, general, characters = get_wd14_tags(
-                str(full_path),
-                model_name=model_name,
-                general_threshold=threshold,
-                character_threshold=0.85,
-                no_underline=True,
-                drop_overlap=True,
-            )
+                rating, general, characters = get_wd14_tags(
+                    _img,
+                    model_name=model_name,
+                    general_threshold=threshold,
+                    character_threshold=0.85,
+                    no_underline=True,
+                    drop_overlap=True,
+                )
             save_tags(str(LABELS_DB_PATH), image_id, rating, general, characters, model_name, threshold)
             success += 1
 

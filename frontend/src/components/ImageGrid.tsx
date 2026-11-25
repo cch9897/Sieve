@@ -102,7 +102,7 @@ const ImageCard = memo(function ImageCard({ img, batchTag, onImageClick, onKeyDo
       <article className="editorial-panel lift overflow-hidden rounded-ed-md active:scale-[0.98]">
         <div className="relative">
           {img.is_video ? isTouchDevice ? (
-            <div className="zoom overflow-hidden bg-ed-surface">
+            <div className="zoom overflow-hidden bg-ed-surface" onClick={e => e.stopPropagation()}>
               <video
                 src={img.thumb_url}
                 className="block w-full"
@@ -192,6 +192,7 @@ const MAX_BATCH_TAGS = 300
 const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading, onClearFilters }: ImageGridProps) {
   const [batchTags, setBatchTags] = useState<Record<string, { top_tags: string; rating: string }>>({})
   const fetchedIdsRef = useRef<Set<number>>(new Set())
+  const batchControllersRef = useRef<Set<AbortController>>(new Set())
   const gridRef = useRef<HTMLDivElement>(null)
   // Mirror images into a ref so keyboard handlers stay referentially stable —
   // otherwise every fetch/search would recreate the callback and defeat
@@ -274,6 +275,7 @@ const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading,
 
   useEffect(() => {
     if (!images.length) {
+      batchControllersRef.current.forEach(c => c.abort())
       setBatchTags({})
       fetchedIdsRef.current.clear()
       return
@@ -282,6 +284,7 @@ const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading,
     if (newIds.length === 0) return
     newIds.forEach(id => fetchedIdsRef.current.add(id))
     const controller = new AbortController()
+    batchControllersRef.current.add(controller)
     fetchAutoTagsBatch(newIds, controller.signal)
       .then(res => {
         if (res.tags) {
@@ -296,9 +299,25 @@ const ImageGrid = React.memo(function ImageGrid({ images, onImageClick, loading,
           })
         }
       })
-      .catch((e) => { if (e.name !== 'AbortError') console.error('fetchAutoTagsBatch failed:', e) })
-    return () => controller.abort()
+      .catch((e) => {
+        if (e.name === 'AbortError') {
+          // Return aborted ids to the pool so a later effect run retries them.
+          newIds.forEach(id => fetchedIdsRef.current.delete(id))
+          return
+        }
+        console.error('fetchAutoTagsBatch failed:', e)
+      })
+      .finally(() => { batchControllersRef.current.delete(controller) })
+    // Deliberately no cleanup-abort here: `images` changes identity on every
+    // search keystroke and pagination append, and aborting mid-flight would
+    // drop tags for ids already marked fetched. In-flight batches are aborted
+    // only when the list clears or the grid unmounts.
   }, [images])
+
+  useEffect(() => {
+    const controllers = batchControllersRef.current
+    return () => { controllers.forEach(c => c.abort()) }
+  }, [])
 
   if (loading) return <SkeletonGrid />
 

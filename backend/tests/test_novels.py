@@ -211,3 +211,56 @@ async def test_novel_dates(client, novels_seeded):
     data = resp.json()
     # Three distinct dates, sorted desc
     assert data["dates"] == ["2024-03-01", "2024-02-01", "2024-01-01"]
+
+
+# ---------------------------------------------------------------------------
+# Input-validation regressions: date pattern + LIKE-wildcard escaping
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_novels_date_rejects_non_date(client):
+    for bad in ("2024%", "2024-__-01", "2024-01-01/../../", "abc"):
+        resp = await client.get("/api/novels", params={"date": bad})
+        assert resp.status_code == 422, bad
+
+
+@pytest.mark.asyncio
+async def test_novels_date_accepts_valid(client, novels_seeded):
+    resp = await client.get("/api/novels", params={"date": "2024-01-01"})
+    assert resp.status_code == 200
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_novels_search_escapes_like_wildcards(client, tmp_crawler):
+    """A literal '%' in the query must match itself, not act as a wildcard."""
+    _seed_novel(
+        tmp_crawler,
+        id=90,
+        source="pixiv",
+        source_id="N90",
+        title="a%b",
+        author="x",
+        rel_path="downloads/2024-01-01/pixiv/n90.json",
+        created_at="2024-01-01 00:00:00",
+        meta={"title": "a%b"},
+    )
+    _seed_novel(
+        tmp_crawler,
+        id=91,
+        source="pixiv",
+        source_id="N91",
+        title="axb",
+        author="x",
+        rel_path="downloads/2024-01-01/pixiv/n91.json",
+        created_at="2024-01-01 00:00:00",
+        meta={"title": "axb"},
+    )
+    resp = await client.get("/api/novels", params={"search": "a%b"})
+    assert resp.status_code == 200
+    titles = [n["title"] for n in resp.json()["novels"]]
+    assert titles == ["a%b"]
+
+    resp2 = await client.get("/api/novels", params={"search": "a_b"})
+    assert resp2.json()["total"] == 0

@@ -26,6 +26,26 @@ _BUCKET_SQL = """
     GROUP BY bucket
 """
 
+_BUCKET_SQL_ALL = """
+    SELECT
+        model_name,
+        CASE
+            WHEN score < 0.1 THEN '0.0-0.1'
+            WHEN score < 0.2 THEN '0.1-0.2'
+            WHEN score < 0.3 THEN '0.2-0.3'
+            WHEN score < 0.4 THEN '0.3-0.4'
+            WHEN score < 0.5 THEN '0.4-0.5'
+            WHEN score < 0.6 THEN '0.5-0.6'
+            WHEN score < 0.7 THEN '0.6-0.7'
+            WHEN score < 0.8 THEN '0.7-0.8'
+            WHEN score < 0.9 THEN '0.8-0.9'
+            ELSE '0.9-1.0'
+        END AS bucket,
+        COUNT(*) as cnt
+    FROM vision_scores
+    GROUP BY model_name, bucket
+"""
+
 
 @router.get("/api/vision-scores/stats")
 async def vision_scores_stats(model: Optional[str] = Query(None)):
@@ -55,9 +75,9 @@ async def _vision_scores_stats_cached(model: Optional[str] = None):
 
         return {
             "total_scored": total,
-            "avg_score": round(avg_score, 4) if avg_score else None,
-            "min_score": round(min_score, 4) if min_score else None,
-            "max_score": round(max_score, 4) if max_score else None,
+            "avg_score": round(avg_score, 4) if avg_score is not None else None,
+            "min_score": round(min_score, 4) if min_score is not None else None,
+            "max_score": round(max_score, 4) if max_score is not None else None,
             "distribution": buckets,
         }
 
@@ -81,16 +101,17 @@ async def _vision_scores_stats_cached(model: Optional[str] = None):
             mn = r[0]
             models_stats[mn] = {
                 "total_scored": r[1],
-                "avg_score": round(r[2], 4) if r[2] else None,
-                "min_score": round(r[3], 4) if r[3] else None,
-                "max_score": round(r[4], 4) if r[4] else None,
+                "avg_score": round(r[2], 4) if r[2] is not None else None,
+                "min_score": round(r[3], 4) if r[3] is not None else None,
+                "max_score": round(r[4], 4) if r[4] is not None else None,
             }
-    # Add bucket distributions per model
+    # Add bucket distributions per model (single GROUP BY scan)
+    buckets_by_model: dict[str, dict[str, int]] = {}
+    async with ldb.execute(_BUCKET_SQL_ALL) as c:
+        for r in await c.fetchall():
+            buckets_by_model.setdefault(r[0], {})[r[1]] = r[2]
     for mn in model_names:
-        raw_buckets = {}
-        async with ldb.execute(_BUCKET_SQL.format(where="model_name = ?"), [mn]) as c:
-            for r in await c.fetchall():
-                raw_buckets[r[0]] = r[1]
+        raw_buckets = buckets_by_model.get(mn, {})
         models_stats[mn]["distribution"] = {
             f"{lo / 10:.1f}-{(lo + 1) / 10:.1f}": raw_buckets.get(f"{lo / 10:.1f}-{(lo + 1) / 10:.1f}", 0)
             for lo in range(10)
@@ -128,8 +149,8 @@ async def vision_scores_compare_stats():
         for row in await c.fetchall():
             result[row[0]] = {
                 "total": row[1],
-                "avg_score": round(row[2], 4) if row[2] else None,
-                "min_score": round(row[3], 4) if row[3] else None,
-                "max_score": round(row[4], 4) if row[4] else None,
+                "avg_score": round(row[2], 4) if row[2] is not None else None,
+                "min_score": round(row[3], 4) if row[3] is not None else None,
+                "max_score": round(row[4], 4) if row[4] is not None else None,
             }
     return {"models": result}

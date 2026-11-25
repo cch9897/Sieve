@@ -16,8 +16,10 @@ import weakref
 import zipfile
 from functools import lru_cache
 from pathlib import Path
+from typing import Iterable
 
 import state
+from utils import absolute_cache_relpath
 
 logger = logging.getLogger(__name__)
 
@@ -62,28 +64,52 @@ def is_ugoira_zip(path: Path) -> bool:
     return _is_ugoira_cached(str(path), st.st_mtime_ns, st.st_size)
 
 
+async def anim_flags(stored_paths: Iterable[str], root: Path) -> dict[str, bool]:
+    """Resolve ``is_ugoira_zip`` for every ``.zip`` path in one thread-pool hop.
+
+    ``stored_paths`` are dedup.db paths, relative or absolute; absolute ones
+    ignore ``root`` (pathlib semantics), which is what we want since they are
+    already fully qualified.
+
+    ``is_ugoira_zip`` does disk I/O (stat + possible zip open), so calling it
+    per row inside an async handler would block the event loop. Use this from
+    listing endpoints that build per-row ``is_animation`` flags.
+    """
+    zip_paths = [p for p in stored_paths if p and Path(p).suffix.lower() == ".zip"]
+    if not zip_paths:
+        return {}
+    return await asyncio.to_thread(lambda: {p: is_ugoira_zip(root / p) for p in zip_paths})
+
+
 # ---------------------------------------------------------------------------
 # Cache path mapping
 # ---------------------------------------------------------------------------
 
 
-def cache_path_for(relative_file_path: str) -> Path:
-    """Return the disk path where the transcoded .webp for ``relative_file_path`` lives.
+def cache_path_for(stored_path: str, source_path: Path) -> Path:
+    """Return the disk path where the transcoded .webp for ``stored_path`` lives.
 
-    ``relative_file_path`` is the same path stored in dedup.db (relative to CRAWLER_DIR,
-    e.g. ``downloads/2026-03-17/danbooru/<hash>.zip``).
+    ``stored_path`` is the value held in dedup.db for the source zip: crawler-relative
+    for older rows (``downloads/2026-03-17/danbooru/<hash>.zip``) or absolute
+    (``/mnt/nas_booru/downloads/...``) since the crawler moved to absolute storage.
+    Relative paths mirror their source tree under ANIMATIONS_DIR; absolute ones are
+    sharded by a digest of ``source_path`` (see :func:`utils.absolute_cache_relpath`),
+    because joining them onto ANIMATIONS_DIR would discard the cache root entirely.
 
     Defends against path traversal: even though all current callers verify the
     input against ``_safe_under_crawler`` first, the service contract should
     not trust the caller blindly.
     """
-    rel = Path(relative_file_path)
-    if rel.is_absolute() or any(part == ".." for part in rel.parts):
-        raise ValueError(f"unsafe relative_file_path: {relative_file_path!r}")
-    dest = state.ANIMATIONS_DIR / rel.with_suffix(".webp")
+    rel = Path(stored_path)
+    if any(part == ".." for part in rel.parts):
+        raise ValueError(f"unsafe stored_path: {stored_path!r}")
+    if rel.is_absolute():
+        dest = state.ANIMATIONS_DIR / absolute_cache_relpath(source_path, ".webp")
+    else:
+        dest = state.ANIMATIONS_DIR / rel.with_suffix(".webp")
     root = state.ANIMATIONS_DIR.resolve()
     if not dest.resolve().is_relative_to(root):
-        raise ValueError(f"cache path escapes ANIMATIONS_DIR: {relative_file_path!r}")
+        raise ValueError(f"cache path escapes ANIMATIONS_DIR: {stored_path!r}")
     return dest
 
 
@@ -256,17 +282,20 @@ def _get_lock(key: str) -> asyncio.Lock:
     return lock
 
 
-async def get_or_create_webp(zip_path: Path, relative_file_path: str) -> Path:
+async def get_or_create_webp(zip_path: Path, stored_path: str) -> Path:
     """Return cached WebP path; transcode in executor if missing.
+
+    ``stored_path`` is the dedup.db path for ``zip_path`` (relative or absolute);
+    it is both the cache key and the transcode lock key.
 
     Caller is expected to have already verified ``is_ugoira_zip(zip_path)``.
     """
-    dest = cache_path_for(relative_file_path)
+    dest = cache_path_for(stored_path, zip_path)
     if dest.exists():
         touch(dest)
         return dest
 
-    lock = _get_lock(relative_file_path)
+    lock = _get_lock(stored_path)
     async with lock:
         if dest.exists():
             touch(dest)
@@ -280,6 +309,7 @@ __all__ = [
     "ANIMATION_META",
     "MAX_FRAMES",
     "is_ugoira_zip",
+    "anim_flags",
     "extract_first_frame_thumb",
     "transcode_to_webp",
     "cache_path_for",

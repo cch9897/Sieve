@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { ToastContext } from './useToast'
 import { fetchImages, fetchDates, fetchSources } from '../api'
 import type { ImageItem, GalleryMode, MediaFilter, View } from '../types'
 
@@ -43,35 +44,50 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [errorKind, setErrorKind] = useState<'network' | 'empty' | null>(null)
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null)
   const [searchQuery, setSearchQuery] = useState(initialSearchQuery)
+  // Bumped by resetAndReload so the load effect re-fires even when no filter
+  // value actually changed (e.g. "clear filters" with everything already
+  // empty). Without it the grid stayed cleared with loading=true forever.
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const toastCtx = useContext(ToastContext)
+  const toast = useCallback((message: string, kind?: string) => {
+    toastCtx?.toast(message, kind as 'success' | 'error' | 'info' | 'warning')
+  }, [toastCtx])
 
   const abortRef = useRef<AbortController | null>(null)
   const galleryFetchedRef = useRef(false)
 
-  // Client-side search filtering — fuzzy on source_id and file_path
+  // Client-side search filtering — fuzzy on source_id and file_path.
+  // The filter runs against the deferred query so keystrokes stay responsive;
+  // React guarantees the deferred value catches up when idle.
+  const deferredSearchQuery = useDeferredValue(searchQuery)
   const displayImages = useMemo(() => {
-    if (!searchQuery.trim()) return images
-    const q = searchQuery.trim().toLowerCase()
+    if (!deferredSearchQuery.trim()) return images
+    const q = deferredSearchQuery.trim().toLowerCase()
     return images.filter(img =>
       img.source_id.toLowerCase().includes(q) ||
       img.file_path.toLowerCase().includes(q)
     )
-  }, [images, searchQuery])
+  }, [images, deferredSearchQuery])
 
-  // One-time fetch of sources + dates metadata
   useEffect(() => {
     if (galleryFetchedRef.current) return
     galleryFetchedRef.current = true
+    let warned = false
+    const warnOnce = () => {
+      if (!warned) { warned = true; toast('来源或日期加载失败，请刷新重试', 'warning') }
+    }
     fetchSources()
       .then(r => {
         setSources(r.sources)
         if (r.counts) setSourceCounts(r.counts)
       })
-      .catch(e => console.error('fetchSources failed:', e))
+      .catch(e => { console.error('fetchSources failed:', e); warnOnce() })
     fetchDates()
       .then(r => setDates(r.dates))
-      .catch(e => console.error('fetchDates failed:', e))
-  }, [])
+      .catch(e => { console.error('fetchDates failed:', e); warnOnce() })
+  }, [toast])
 
   const loadImages = useCallback(async (targetPage: number, append = false) => {
     abortRef.current?.abort()
@@ -82,9 +98,14 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
       setLoadingMore(true)
     } else {
       setLoading(true)
+      // A full reload aborts any in-flight append, whose `finally` is skipped
+      // when aborted — without this reset `loadingMore` stays true forever and
+      // the load-more guard/trigger blocks all future infinite-scroll loads.
+      setLoadingMore(false)
     }
     setError(null)
     setErrorKind(null)
+    setLoadMoreError(null)
 
     try {
       const data = await fetchImages({
@@ -97,7 +118,7 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
       }, controller.signal)
 
       if (controller.signal.aborted) return
-      setImages(prev => (append ? [...prev, ...data.images] : data.images))
+      setImages(prev => (append ? prev.concat(data.images) : data.images))
       setTotal(data.total)
       setPages(data.pages)
       setPageByMode(prev => ({ ...prev, [galleryMode]: targetPage }))
@@ -106,15 +127,21 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
       }
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') return
-      setError('图片加载失败了，刷新一下或者换个筛选再试试。')
-      setErrorKind('network')
+      if (append) {
+        // Load-more failure must NOT unmount the already-loaded grid —
+        // surface it inline at the trigger with a retry path instead.
+        setLoadMoreError('加载失败了，点下方按钮重试。')
+      } else {
+        setError('图片加载失败了，刷新一下或者换个筛选再试试。')
+        setErrorKind('network')
+      }
     } finally {
       if (!controller.signal.aborted) {
         setLoading(false)
         setLoadingMore(false)
       }
     }
-  }, [galleryMode, selectedSource, selectedDate, selectedMedia, sort, setPageByMode])
+  }, [galleryMode, selectedSource, selectedDate, selectedMedia, sort, setPageByMode, reloadNonce])
 
   // Reload when in the gallery view and the loader identity / mode changes
   useEffect(() => {
@@ -135,15 +162,18 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
   }, [hasMore, loadingMore, currentPage, loadImages])
 
   /**
-   * Clear list state and bounce the current mode's page to 1, then scroll up.
-   * Caller is responsible for kicking the actual reload by changing a filter
-   * dependency that `loadImages` watches (or by calling `loadImages` directly).
+   * Clear list state, bounce the current mode's page to 1 and scroll up.
+   * The nonce bump changes `loadImages`' identity, so the load effect re-fires
+   * exactly once even when every filter value was already at its default
+   * (batched with any concurrent filter change — never a double fetch).
    */
   const resetAndReload = useCallback(() => {
+    setLoading(true)
     setImages([])
     setTotal(0)
     setPages(0)
     setPageByMode(prev => ({ ...prev, [galleryMode]: 1 }))
+    setReloadNonce(n => n + 1)
     window.scrollTo({ top: 0, behavior: 'auto' })
   }, [galleryMode, setPageByMode])
 
@@ -169,6 +199,7 @@ export function useGallery(filters: UseGalleryFilters, opts: UseGalleryOptions) 
     loadingMore,
     error,
     errorKind,
+    loadMoreError,
     currentPage,
     hasMore,
     loadImages,

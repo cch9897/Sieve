@@ -22,8 +22,8 @@ export default function DanbooruLabeler() {
         <SubTabs value={tab} options={TABS} onChange={setTab} ariaLabel="Danbooru 标注模式" />
       </div>
 
-      {tab === 'review' && <ReviewMode />}
-      {tab === 'recommended' && <RecommendedMode />}
+      <div hidden={tab !== 'review'}><ReviewMode active={tab === 'review'} /></div>
+      <div hidden={tab !== 'recommended'}><RecommendedMode active={tab === 'recommended'} /></div>
       {tab === 'history' && <HistoryMode />}
       {tab === 'stats' && <StatsMode />}
     </div>

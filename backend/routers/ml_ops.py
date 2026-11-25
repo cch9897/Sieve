@@ -148,15 +148,20 @@ async def inference_mode_set(body: InferenceModeUpdate):
     if mode not in ("cpu", "local_gpu", "remote"):
         raise HTTPException(status_code=400, detail="mode must be cpu, local_gpu, or remote")
 
-    # Check CUDA availability for local_gpu
+    # Check CUDA availability for local_gpu (torch import + probe can take
+    # seconds on first use — keep it off the event loop).
     if mode == "local_gpu":
-        try:
+        def _probe_cuda() -> bool:
             import torch
 
-            if not torch.cuda.is_available():
-                raise HTTPException(status_code=400, detail="CUDA 不可用，无法切换到本地 GPU 模式")
+            return torch.cuda.is_available()
+
+        try:
+            cuda_ok = await asyncio.to_thread(_probe_cuda)
         except ImportError:
             raise HTTPException(status_code=400, detail="PyTorch 未安装 CUDA 支持")
+        if not cuda_ok:
+            raise HTTPException(status_code=400, detail="CUDA 不可用，无法切换到本地 GPU 模式")
 
     # Persist
     cfg = _load_gpu_config()
@@ -217,6 +222,23 @@ async def prefetch_status():
     return {"running": running}
 
 
+def _fallback_backbone_model_key() -> str | None:
+    """Highest-AUC model with bundled backbone weights (for scripts that cannot load feature-store heads)."""
+    candidates = [
+        (k, info) for k, info in state._models.items() if info.get("type") != "feature_store"
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda kv: (kv[1].get("cv_auc") or 0.0))[0]
+
+
+def _resolve_backbone_model_key(requested: str | None) -> str | None:
+    key = requested or state._active_model
+    if key and key in state._models and state._models[key].get("type") == "feature_store":
+        return _fallback_backbone_model_key()
+    return key
+
+
 @router.post("/api/danbooru/prefetch/start")
 async def prefetch_start(
     mode: str = Query("tag+vision", pattern="^(tag\\+vision|vision-only)$"),
@@ -241,7 +263,7 @@ async def prefetch_start(
                 "NO_PROXY": os.environ.get("PREFETCH_NO_PROXY", "localhost,127.0.0.1"),
             }
         )
-    model_key = model or state._active_model
+    model_key = _resolve_backbone_model_key(model)
     if model_key and model_key in state._models:
         source_file = state._models[model_key].get("source_file", "")
         if source_file:
@@ -313,7 +335,7 @@ async def candidates_rescore_start():
         return {"status": "already_running"}
 
     extras: dict[str, str] = {}
-    model_key = state._active_model
+    model_key = _resolve_backbone_model_key(None)
     if model_key and model_key in state._models:
         source_file = state._models[model_key].get("source_file", "")
         if source_file:
@@ -419,11 +441,11 @@ async def ml_models_info():
 # ---------------------------------------------------------------------------
 
 # Outcome of the one-shot XGBoost hot reload that follows a successful retrain
-# run. Only the poll that wins ``claim_completion()`` writes it — immediately,
-# before awaiting the load — and every later poll of that same finished run
-# replays it, so a failed hot reload is never re-labelled as success and a
-# previous run's failure can never leak into a new one.
-_retrain_reload_error: str | None = None
+# run lives in ``state._retrain_reload_error``. Only the poll that wins
+# ``claim_completion()`` writes it — immediately, before awaiting the load —
+# and every later poll of that same finished run replays it, so a failed hot
+# reload is never re-labelled as success and a previous run's failure can
+# never leak into a new one.
 
 
 @router.post("/api/ml/retrain-xgboost")
@@ -454,7 +476,6 @@ async def ml_retrain_start():
 @router.get("/api/ml/retrain-xgboost/status")
 async def ml_retrain_status():
     """Get retrain status and latest log."""
-    global _retrain_reload_error
     mgr = state._subprocesses["retrain"]
     st = await mgr.status(include_log=True)
     running = st["running"]
@@ -469,18 +490,18 @@ async def ml_retrain_status():
     if finished and exit_code == 0:
         # One-shot: only the first poll of a finished, successful run may
         # hot-reload the model. The outcome is remembered in
-        # _retrain_reload_error (written before this coroutine awaits anything
-        # else) and replayed by every later poll, so a failure cannot be
-        # re-labelled as success while the UI keeps polling.
+        # state._retrain_reload_error (written before this coroutine awaits
+        # anything else) and replayed by every later poll, so a failure cannot
+        # be re-labelled as success while the UI keeps polling.
         if await mgr.claim_completion() is not None:
             reloaded = await _reload_preference_model()
             if reloaded:
-                _retrain_reload_error = None
+                state._retrain_reload_error = None
             else:
                 logger.error("XGBoost retrain finished but the model hot-reload failed; keeping the previous model")
-                _retrain_reload_error = "训练完成，但模型热加载失败（详见服务端日志）"
-        if _retrain_reload_error is not None:
-            payload["reload_error"] = _retrain_reload_error
+                state._retrain_reload_error = "训练完成，但模型热加载失败（详见服务端日志）"
+        if state._retrain_reload_error is not None:
+            payload["reload_error"] = state._retrain_reload_error
     return payload
 
 
@@ -552,7 +573,13 @@ async def ml_vscore_start(req: VscoreStartRequest = VscoreStartRequest()):
     model_key = req.model or state._active_model
     if model_key and model_key in state._models:
         info = state._models[model_key]
-        model_type = "siglip2" if info.get("type") == "siglip2" else "eva02"
+        info_type = info.get("type")
+        if info_type == "feature_store":
+            model_type = "feature_store"
+        elif info_type == "siglip2":
+            model_type = "siglip2"
+        else:
+            model_type = "eva02"
         source_file = info.get("source_file", "")
         if source_file:
             model_path = state.VSCORE_SCRIPT.parent.parent / "classifier" / source_file
@@ -616,7 +643,7 @@ async def artist_score_start(req: VscoreStartRequest = VscoreStartRequest()):
 
     cmd = [_ml_python(), str(state.VSCORE_SCRIPT), "--pool", "artist"]
 
-    model_key = req.model or state._active_model
+    model_key = _resolve_backbone_model_key(req.model)
     if model_key and model_key in state._models:
         info = state._models[model_key]
         model_type = "siglip2" if info.get("type") == "siglip2" else "eva02"

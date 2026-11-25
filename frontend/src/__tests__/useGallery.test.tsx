@@ -235,3 +235,53 @@ describe('useGallery', () => {
     expect(result.current.searchQuery).toBe('preset')
   })
 })
+
+describe('useGallery resetAndReload', () => {
+  it('refetches even when every filter is already empty (no stuck loading)', async () => {
+    let calls = 0
+    server.use(
+      http.get('/api/images', () => {
+        calls++
+        return HttpResponse.json({ images: baseImageList, total: 2, page: 1, per_page: 60, pages: 1 })
+      }),
+    )
+    const { filters } = buildFilters()
+    const { result } = renderHook(() =>
+      useGallery(filters, { view: 'gallery', initialSearchQuery: '' }),
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(calls).toBe(1)
+
+    // No filter value changes here — before the fix this cleared the grid,
+    // set loading=true and never refetched (permanent spinner).
+    act(() => { result.current.resetAndReload() })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(calls).toBe(2)
+    expect(result.current.images).toHaveLength(2)
+  })
+
+  it('a filter change combined with resetAndReload fetches exactly once', async () => {
+    let calls = 0
+    server.use(
+      http.get('/api/images', () => {
+        calls++
+        return HttpResponse.json({ images: baseImageList, total: 2, page: 1, per_page: 60, pages: 1 })
+      }),
+    )
+    const { filters } = buildFilters()
+    const { result, rerender } = renderHook(
+      ({ f }) => useGallery(f, { view: 'gallery', initialSearchQuery: '' }),
+      { initialProps: { f: filters } },
+    )
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(calls).toBe(1)
+
+    // Same tick: filter write + reset (mirrors handleSourceChangeWrapped).
+    act(() => {
+      result.current.resetAndReload()
+      rerender({ f: { ...filters, selectedSource: 'pixiv' } })
+    })
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(calls).toBe(2) // NOT 3 — the nonce and filter change batch into one fetch
+  })
+})

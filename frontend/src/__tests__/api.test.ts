@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   ApiError,
   buildQuery,
@@ -147,5 +147,33 @@ describe('fetchSources', () => {
     const result = await fetchSources()
     expect(result.sources).toContain('pixiv')
     expect(result.counts.pixiv).toBe(60)
+  })
+})
+
+// ---------------------------------------------------------------------------
+// External AbortSignal handling regressions
+// ---------------------------------------------------------------------------
+
+describe('apiRequest external signal', () => {
+  it('rejects immediately when the signal is already aborted', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    // The abort event already fired — a fresh listener would never trigger,
+    // so the request must not go out at all.
+    await expect(apiFetch('/api/stats', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('removes its abort listener from the caller signal after completion', async () => {
+    const controller = new AbortController()
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener')
+    await apiFetch('/api/stats', controller.signal)
+    expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+
+  it('still aborts in-flight when the external signal fires mid-request', async () => {
+    const controller = new AbortController()
+    const pending = apiFetch('/api/stats', controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   })
 })

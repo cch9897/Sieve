@@ -58,16 +58,21 @@ export type HttpMethod = 'GET' | 'POST' | 'DELETE' | 'PUT' | 'PATCH'
 export interface ApiRequestOptions {
   body?: unknown
   signal?: AbortSignal
-  dedupKey?: string
   timeoutMs?: number
 }
 
 async function rawRequest<T>(method: HttpMethod, url: string, opts: ApiRequestOptions): Promise<T> {
   const { body, signal, timeoutMs = DEFAULT_TIMEOUT } = opts
+  // An already-aborted external signal must abort immediately: its 'abort'
+  // event fired in the past and will never fire again for a new listener.
+  if (signal?.aborted) {
+    throw new DOMException('The operation was aborted.', 'AbortError')
+  }
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+  const onExternalAbort = () => controller.abort()
   if (signal) {
-    signal.addEventListener('abort', () => controller.abort(), { once: true })
+    signal.addEventListener('abort', onExternalAbort, { once: true })
   }
   try {
     const init: RequestInit = { method, signal: controller.signal }
@@ -86,11 +91,18 @@ async function rawRequest<T>(method: HttpMethod, url: string, opts: ApiRequestOp
     }
     return res.json()
   } catch (e) {
-    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    // Name-based detection: the abort rejection can be a DOMException from a
+    // different realm (e.g. Node's fetch under jsdom), where instanceof fails.
+    if (e instanceof Error && e.name === 'AbortError') throw e
     if (e instanceof ApiError) throw e
     throw new ApiError(0, e instanceof Error ? e.message : 'Network error')
   } finally {
     clearTimeout(timeoutId)
+    // Never leave listeners on a caller-owned signal that may be reused
+    // across many requests.
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort)
+    }
   }
 }
 
@@ -98,12 +110,9 @@ async function rawRequest<T>(method: HttpMethod, url: string, opts: ApiRequestOp
  * Single unified entrypoint for HTTP requests.
  * - GET-like calls: omit `body`.
  * - POST/PUT/PATCH: pass `body` (will be JSON-encoded with Content-Type header).
- * - `dedupKey` opts in to in-flight request merging.
+ * - In-flight merging is opt-in via the `dedup(key, factory)` helper.
  */
 export function apiRequest<T>(method: HttpMethod, url: string, opts: ApiRequestOptions = {}): Promise<T> {
-  if (opts.dedupKey) {
-    return dedup(opts.dedupKey, () => rawRequest<T>(method, url, opts))
-  }
   return rawRequest<T>(method, url, opts)
 }
 

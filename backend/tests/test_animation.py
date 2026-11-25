@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import sqlite3
 import zipfile
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from PIL import Image
@@ -62,6 +64,11 @@ def _insert_image_row(crawler_dir: Path, *, image_id: int, file_path_rel: str, s
     db.close()
 
 
+def _animation_url(source: Path) -> str:
+    """URL for an absolute DB path (route prefix + leading slash = double slash)."""
+    return f"/api/animation/{quote(str(source), safe='/')}"
+
+
 @pytest.fixture()
 def ugoira_setup(tmp_crawler):
     """Add one ugoira zip + one plain zip + matching dedup rows."""
@@ -77,6 +84,23 @@ def ugoira_setup(tmp_crawler):
     _insert_image_row(tmp_crawler, image_id=101, file_path_rel=plain_rel)
 
     return {"crawler_dir": tmp_crawler, "ugoira_rel": ugoira_rel, "plain_rel": plain_rel}
+
+
+@pytest.fixture()
+def ugoira_abs_setup(tmp_crawler):
+    """Ugoira zip whose dedup ``file_path`` is the absolute on-disk path.
+
+    Absolute stored paths are what the crawler writes since it moved off
+    crawler-relative storage; ``tmp_crawler`` is inside ``state._ALLOWED_ROOTS``,
+    so the path stays servable.
+    """
+    rel = "downloads/2024-01-01/danbooru/anim_abs.zip"
+    zip_abs = tmp_crawler / rel
+    make_ugoira_zip(zip_abs, n_frames=3)
+
+    _insert_image_row(tmp_crawler, image_id=200, file_path_rel=str(zip_abs))
+
+    return {"crawler_dir": tmp_crawler, "ugoira_rel": rel, "zip_abs": zip_abs}
 
 
 @pytest.mark.asyncio
@@ -95,6 +119,51 @@ async def test_animation_endpoint_caches_and_serves(client, ugoira_setup):
 
     # Second request must hit cache (file should still exist, response identical bytes)
     resp2 = await client.get(f"/api/animation/{rel}")
+    assert resp2.status_code == 200
+    assert resp2.content == body
+
+
+@pytest.mark.asyncio
+async def test_animation_endpoint_serves_absolute_stored_path(client, ugoira_abs_setup):
+    """Absolute dedup paths must map to the digest-sharded cache entry.
+
+    Pre-fix, ``cache_path_for`` raised ``ValueError: unsafe relative_file_path``
+    for an absolute stored path, so ``GET /api/animation/<abs>.zip`` answered 500
+    ``{"detail": "Transcode failed: unsafe relative_file_path: ..."}``.
+    """
+    import state
+
+    zip_abs = ugoira_abs_setup["zip_abs"]
+    rel = ugoira_abs_setup["ugoira_rel"]
+
+    # Warm — then poison — the historical relative-layout entry: the absolute
+    # request must key to its own entry, not be served or short-circuited by
+    # whatever the relative form of the same archive cached.
+    legacy = state.ANIMATIONS_DIR / Path(rel).with_suffix(".webp")
+    rel_resp = await client.get(f"/api/animation/{rel}")
+    assert rel_resp.status_code == 200
+    assert legacy.is_file()
+    legacy.write_bytes(b"poison")
+
+    digest = hashlib.sha256(str(zip_abs.resolve()).encode("utf-8")).hexdigest()
+    cache = state.ANIMATIONS_DIR / "_absolute" / digest[:2] / f"{digest}.webp"
+    assert not cache.exists()
+
+    resp = await client.get(_animation_url(zip_abs))
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/webp"
+    body = resp.content
+    assert body[:4] == b"RIFF"
+    assert body[8:12] == b"WEBP"
+    with Image.open(io.BytesIO(body)) as img:
+        # Still animated: all three animation.json frames survive the transcode.
+        assert img.n_frames == 3
+
+    assert cache.is_file()
+    assert cache.read_bytes() == body  # served bytes are that cache entry's bytes
+
+    # Second identical request must be a cache hit with identical bytes.
+    resp2 = await client.get(_animation_url(zip_abs))
     assert resp2.status_code == 200
     assert resp2.content == body
 

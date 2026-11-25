@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -6,7 +7,7 @@ from pydantic import BaseModel
 
 import state
 from database import get_db, get_labels_db_async
-from utils import ttl_cache
+from utils import extract_date_from_path, ttl_cache
 
 VIDEO_EXTS = state.VIDEO_EXTS
 _video_exclude_sql, _video_exclude_params = state.video_filter_sql()
@@ -40,18 +41,24 @@ async def _auto_tags_stats_cached():
     # Exclude corrupted/unreadable files from the total
     total = total_raw - errored
 
-    # Top 50 most common auto-tags across all images (excluding errors)
+    # Top 50 most common auto-tags across all images (excluding errors).
+    # The per-row json.loads aggregation is CPU-heavy on large tables — run
+    # it in a worker thread so the event loop stays responsive.
     async with ldb.execute("SELECT general_json FROM auto_tags WHERE top_tags != '_error'") as c:
         rows = await c.fetchall()
 
-    tag_counts: dict[str, int] = {}
-    for r in rows:
-        try:
-            tags = json.loads(r[0])
-            for tag in tags:
-                tag_counts[tag] = tag_counts.get(tag, 0) + 1
-        except Exception:
-            pass
+    def _aggregate_tag_counts() -> dict[str, int]:
+        counts: dict[str, int] = {}
+        for r in rows:
+            try:
+                tags = json.loads(r[0])
+                for tag in tags:
+                    counts[tag] = counts.get(tag, 0) + 1
+            except Exception:
+                pass
+        return counts
+
+    tag_counts = await asyncio.to_thread(_aggregate_tag_counts)
 
     top_tags = sorted(tag_counts.items(), key=lambda x: x[1], reverse=True)[:50]
 
@@ -128,14 +135,13 @@ async def search_by_auto_tag(
             continue
         fp = r["file_path"]
         ext = Path(fp).suffix.lower() if fp else ""
-        parts = (fp or "").split("/")
         images.append(
             {
                 "id": r["id"],
                 "source": r["source"],
                 "file_path": fp,
                 "created_at": r["created_at"],
-                "date": parts[1] if len(parts) >= 2 else None,
+                "date": extract_date_from_path(fp),
                 "is_video": ext in VIDEO_EXTS,
                 "thumb_url": f"/api/thumb/{fp}",
                 "auto_tags": tags_map.get(iid, ""),

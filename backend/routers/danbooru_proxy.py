@@ -1,3 +1,5 @@
+import re
+
 import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -8,6 +10,18 @@ router = APIRouter()
 
 CHUNK_SIZE = 65536
 
+_SAFE_EXT_RE = re.compile(r"^[A-Za-z0-9]{1,8}$")
+
+
+def _validate_ext(ext: str) -> None:
+    """Reject anything but a plain short alphanumeric extension.
+
+    The ext is interpolated into the upstream URL path; dots, slashes and
+    percent-escapes could reshape that path, so refuse them with 400.
+    """
+    if not _SAFE_EXT_RE.fullmatch(ext):
+        raise HTTPException(status_code=400, detail="invalid extension")
+
 
 @router.get("/api/danbooru/search")
 async def danbooru_search(request: Request):
@@ -15,8 +29,9 @@ async def danbooru_search(request: Request):
     client = get_danbooru_client()
     try:
         resp = await client.get("/search", params=dict(request.query_params))
+        resp.raise_for_status()
         return resp.json()
-    except httpx.HTTPError as e:
+    except (httpx.HTTPError, ValueError) as e:
         raise HTTPException(status_code=502, detail=f"DanbooruFinder error: {e}")
 
 
@@ -48,6 +63,7 @@ async def _stream_upstream(client: httpx.AsyncClient, url: str, default_media: s
 @router.get("/api/danbooru/preview/{image_id}.{ext}")
 async def danbooru_preview(image_id: int, ext: str):
     """Proxy DanbooruFinder /preview/<id>.<ext> with streaming."""
+    _validate_ext(ext)
     client = get_danbooru_client()
     return await _stream_upstream(client, f"/preview/{image_id}.{ext}", "image/jpeg")
 
@@ -55,6 +71,7 @@ async def danbooru_preview(image_id: int, ext: str):
 @router.get("/api/danbooru/thumbnail/{image_id}.{ext}")
 async def danbooru_thumbnail(image_id: int, ext: str):
     """Proxy DanbooruFinder /thumbnail/<id>.<ext> with streaming."""
+    _validate_ext(ext)
     client = get_danbooru_client()
     return await _stream_upstream(client, f"/thumbnail/{image_id}.{ext}", "image/webp")
 
@@ -62,5 +79,6 @@ async def danbooru_thumbnail(image_id: int, ext: str):
 @router.get("/api/danbooru/video_preview/{image_id}.{ext}")
 async def danbooru_video_preview(image_id: int, ext: str):
     """Proxy DanbooruFinder /video_preview/<id>.<ext> with streaming."""
+    _validate_ext(ext)
     client = get_danbooru_client()
     return await _stream_upstream(client, f"/video_preview/{image_id}.{ext}", "video/mp4")

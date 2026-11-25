@@ -10,6 +10,8 @@ GET /api/animation/{file_path:path}
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 
@@ -21,11 +23,11 @@ router = APIRouter()
 
 @router.get("/api/animation/{file_path:path}")
 async def serve_animation(file_path: str) -> FileResponse:
-    source_path = state._resolve_under_crawler(file_path)
+    source_path = await asyncio.to_thread(state._resolve_under_crawler, file_path)
     if source_path is None:
         raise HTTPException(status_code=404, detail="File not found")
 
-    if not ugoira_service.is_ugoira_zip(source_path):
+    if not await asyncio.to_thread(ugoira_service.is_ugoira_zip, source_path):
         raise HTTPException(status_code=404, detail="Not a ugoira archive")
 
     try:

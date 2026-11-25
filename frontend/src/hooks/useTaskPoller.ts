@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { ToastContext } from './useToast'
 
 /**
  * Minimum contract for any pollable task status: must expose a `running` boolean.
@@ -45,6 +46,9 @@ export function useTaskPoller<S extends TaskStatus>(
   const { statusFn, intervalMs = 3000, onStop, label } = options
   const [status, setStatus] = useState<S | null>(null)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const consecutiveFailures = useRef(0)
+  const warned = useRef(false)
+  const toastCtx = useContext(ToastContext)
   // Stash callbacks/fn in refs so start() doesn't re-create on every render
   // and we never end up with stale closures inside the interval body.
   const statusFnRef = useRef(statusFn)
@@ -64,9 +68,12 @@ export function useTaskPoller<S extends TaskStatus>(
 
   const start = useCallback(() => {
     if (intervalRef.current) return
+    consecutiveFailures.current = 0
+    warned.current = false
     intervalRef.current = setInterval(async () => {
       try {
         const s = await statusFnRef.current()
+        consecutiveFailures.current = 0
         setStatus(s)
         if (!s.running) {
           if (intervalRef.current) {
@@ -76,8 +83,13 @@ export function useTaskPoller<S extends TaskStatus>(
           onStopRef.current?.(s)
         }
       } catch (e) {
+        consecutiveFailures.current++
         const tag = labelRef.current ? `${labelRef.current} polling failed:` : 'polling failed:'
         console.error(tag, e)
+        if (consecutiveFailures.current >= 5 && !warned.current && toastCtx) {
+          warned.current = true
+          toastCtx.toast('任务状态轮询失败，请检查网络', 'warning')
+        }
       }
     }, intervalMs)
   }, [intervalMs])

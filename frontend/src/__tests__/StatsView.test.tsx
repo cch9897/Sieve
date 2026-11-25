@@ -48,9 +48,9 @@ describe('StatsView', () => {
     )
     // The four action buttons.
     expect(screen.getByText('视觉评分')).toBeInTheDocument()
-    expect(screen.getByText('📦 打包训练集')).toBeInTheDocument()
+    expect(screen.getByText('打包训练集')).toBeInTheDocument()
     expect(screen.getByText('重训 XGBoost')).toBeInTheDocument()
-    expect(screen.getByText('🏷️ 同步打标训练集')).toBeInTheDocument()
+    expect(screen.getByText('同步打标训练集')).toBeInTheDocument()
   })
 
   it('renders source distribution bars', async () => {
@@ -96,7 +96,7 @@ describe('StatsView', () => {
     await waitFor(() => expect(vscoreHit).toHaveBeenCalledTimes(1))
   })
 
-  it('clicking 📦 打包训练集 calls pack-dataset', async () => {
+  it('clicking 打包训练集 calls pack-dataset', async () => {
     const packHit = vi.fn()
     server.use(
       http.post('/api/ml/pack-dataset', () => {
@@ -105,10 +105,10 @@ describe('StatsView', () => {
       }),
     )
     renderWithToast(<StatsView />)
-    await waitFor(() => screen.getByText('📦 打包训练集'))
+    await waitFor(() => screen.getByText('打包训练集'))
 
     const user = userEvent.setup()
-    await user.click(screen.getByText('📦 打包训练集'))
+    await user.click(screen.getByText('打包训练集'))
     await waitFor(() => expect(packHit).toHaveBeenCalledTimes(1))
   })
 

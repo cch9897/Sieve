@@ -84,3 +84,66 @@ async def test_update_tags(client):
 async def test_label_invalid_verdict(client):
     resp = await client.post("/api/labeler/1", json={"verdict": "invalid"})
     assert resp.status_code == 400 or resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# Absolute-path date extraction (parts[1] regression)
+# ---------------------------------------------------------------------------
+
+
+def _make_paths_absolute(tmp_crawler):
+    import sqlite3
+
+    db = sqlite3.connect(str(tmp_crawler / "dedup.db"))
+    try:
+        for iid in (1, 2, 3):
+            row = db.execute("SELECT file_path FROM images WHERE id = ?", (iid,)).fetchone()
+            db.execute("UPDATE images SET file_path = ? WHERE id = ?", (str(tmp_crawler / row[0]), iid))
+        db.commit()
+    finally:
+        db.close()
+
+
+@pytest.mark.asyncio
+async def test_labeler_next_date_with_absolute_paths(client, tmp_crawler):
+    _make_paths_absolute(tmp_crawler)
+    resp = await client.get("/api/labeler/next")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["image"] is not None
+    # Old parts[1] logic returned the first path segment (e.g. 'tmp'), not the date.
+    assert data["image"]["date"] == "2024-01-01"
+
+
+@pytest.mark.asyncio
+async def test_labeler_history_date_with_absolute_paths(client, tmp_crawler):
+    _make_paths_absolute(tmp_crawler)
+    await client.post("/api/labeler/1", json={"verdict": "liked"})
+    resp = await client.get("/api/labeler/history")
+    imgs = resp.json()["images"]
+    assert len(imgs) == 1
+    assert imgs[0]["date"] == "2024-01-01"
+
+
+@pytest.mark.asyncio
+async def test_autotags_search_date_with_absolute_paths(client, tmp_crawler, patch_config):
+    import sqlite3
+
+    import config
+
+    _make_paths_absolute(tmp_crawler)
+    conn = sqlite3.connect(str(config.LABELS_DB_PATH))
+    try:
+        conn.execute(
+            "INSERT INTO auto_tags (image_id, rating_json, general_json, character_json, top_tags) "
+            "VALUES (1, '{}', '[]', '[]', 'cat')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    resp = await client.get("/api/autotags/search", params={"tag": "cat"})
+    assert resp.status_code == 200
+    imgs = resp.json()["images"]
+    assert len(imgs) == 1
+    assert imgs[0]["date"] == "2024-01-01"

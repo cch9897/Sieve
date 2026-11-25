@@ -22,6 +22,11 @@ async def dan_app(patch_config, init_databases, reset_state):
     """FastAPI app that includes only the danbooru_labeler router."""
     import state
     from database import get_sync_db
+    from routers.danbooru_labeler import _danbooru_labeler_stats_cached
+
+    # Module-level TTL cache may hold results computed against a previous
+    # test's tmp db / upstream mock — clear it so stats cannot bleed across tests.
+    await _danbooru_labeler_stats_cached.cache_clear()
 
     @asynccontextmanager
     async def test_lifespan(app):
@@ -286,3 +291,187 @@ async def test_next_media_filter_excludes_videos(dan_client, mock_danbooru_clien
     data = resp.json()
     # 1002 is a video → filtered out → image=None.
     assert data["image"] is None
+
+
+# ---------------------------------------------------------------------------
+# Upstream robustness regressions: null pagination / non-JSON / HTTP errors
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture()
+def mock_upstream(monkeypatch):
+    """Install a custom httpx.MockTransport upstream for one test.
+
+    Setting ``state._danbooru_client`` is what actually routes the pooled
+    accessor to the mock (same mechanism as ``mock_danbooru_client``).
+    """
+    import database
+    import state
+
+    def _install(handler):
+        transport = httpx.MockTransport(handler)
+        client = httpx.AsyncClient(base_url="http://danbooru-mock", transport=transport)
+        state._danbooru_client = client
+        monkeypatch.setattr(database, "get_danbooru_client", lambda: client)
+        return client
+
+    return _install
+
+
+def _search_response(results=None, total=2):
+    return httpx.Response(
+        200,
+        json={"results": results if results is not None else [], "pagination": {"total": total}},
+    )
+
+
+@pytest.mark.asyncio
+async def test_stats_null_pagination_total(dan_client, mock_upstream):
+    """Upstream may report total=null; stats must fall back to 0, not crash."""
+    mock_upstream(lambda request: _search_response(total=None))
+    resp = await dan_client.get("/api/danbooru/labeler/stats")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["total_images"] == 0
+    assert data["remaining"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stats_null_pagination_object(dan_client, mock_upstream):
+    """pagination itself may be null."""
+    mock_upstream(lambda request: httpx.Response(200, json={"results": [], "pagination": None}))
+    resp = await dan_client.get("/api/danbooru/labeler/stats")
+    assert resp.status_code == 200
+    assert resp.json()["total_images"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stats_upstream_http_error_swallowed(dan_client, mock_upstream):
+    mock_upstream(lambda request: httpx.Response(503, text="<html>Bad Gateway</html>"))
+    resp = await dan_client.get("/api/danbooru/labeler/stats")
+    assert resp.status_code == 200
+    assert resp.json()["total_images"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stats_upstream_non_json_swallowed(dan_client, mock_upstream):
+    mock_upstream(lambda request: httpx.Response(200, text="not json at all"))
+    resp = await dan_client.get("/api/danbooru/labeler/stats")
+    assert resp.status_code == 200
+    assert resp.json()["total_images"] == 0
+
+
+@pytest.mark.asyncio
+async def test_next_null_pagination_remaining(dan_client, mock_upstream):
+    item = {"id": 1001, "ext": "jpg", "score": 1, "rating": "s", "tags": "", "tag_categories": {}}
+    mock_upstream(lambda request: _search_response(results=[item], total=None))
+    resp = await dan_client.get("/api/danbooru/labeler/next")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["image"]["id"] == 1001
+    assert data["remaining"] == 0
+
+
+@pytest.mark.asyncio
+async def test_next_upstream_http_error_is_502(dan_client, mock_upstream):
+    mock_upstream(lambda request: httpx.Response(502, text="<html>oops</html>"))
+    resp = await dan_client.get("/api/danbooru/labeler/next")
+    assert resp.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_next_upstream_non_json_is_502(dan_client, mock_upstream):
+    mock_upstream(lambda request: httpx.Response(200, text="definitely not json"))
+    resp = await dan_client.get("/api/danbooru/labeler/next")
+    assert resp.status_code == 502
+
+
+@pytest.mark.asyncio
+async def test_next_exhausted_reports_full_total_labeled(dan_client, mock_danbooru_client):
+    """When every candidate is labeled, total_labeled must be the FULL count,
+    not the number of labeled candidates in the last fetched page."""
+    for img_id in (1001, 1002):
+        await dan_client.post(
+            f"/api/danbooru/labeler/{img_id}",
+            json={"verdict": "skipped", "ext": "jpg", "score": 0, "rating": "s", "tags": [], "danbooru_tags": ""},
+        )
+    resp = await dan_client.get("/api/danbooru/labeler/next")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["image"] is None
+    assert data["total_labeled"] == 2
+
+
+# ---------------------------------------------------------------------------
+# ext validation regressions
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_post_rejects_unsafe_ext(dan_client):
+    resp = await dan_client.post(
+        "/api/danbooru/labeler/123",
+        json={"verdict": "liked", "ext": "../evil", "score": 0, "rating": "s", "tags": []},
+    )
+    assert resp.status_code == 400
+    assert "ext" in resp.json()["detail"]
+
+
+@pytest.mark.asyncio
+async def test_post_accepts_empty_ext(dan_client):
+    resp = await dan_client.post(
+        "/api/danbooru/labeler/124",
+        json={"verdict": "skipped", "ext": "", "score": 0, "rating": "s", "tags": []},
+    )
+    assert resp.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_history_sanitizes_legacy_unsafe_ext(dan_client):
+    """Rows persisted before ext validation must not leak unsafe ext into URLs."""
+    import sqlite3
+
+    import config
+
+    conn = sqlite3.connect(str(config.DANBOORU_LABELS_DB_PATH))
+    try:
+        conn.execute(
+            "INSERT INTO labels (image_id, verdict, ext, score, rating, tags) VALUES (?, ?, ?, ?, ?, ?)",
+            (900, "liked", 'a"b', 1, "s", ""),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    resp = await dan_client.get("/api/danbooru/labeler/history")
+    assert resp.status_code == 200
+    img = resp.json()["images"][0]
+    assert img["ext"] == "jpg"
+    assert img["thumb_url"] == "/api/danbooru/thumbnail/900.jpg"
+    assert img["preview_url"] == "/api/danbooru/preview/900.jpg"
+
+
+@pytest.mark.asyncio
+async def test_export_packed_zero_leaves_no_temp_file(dan_client, mock_upstream, tmp_path, monkeypatch):
+    """packed==0 must drain the stream (unlink temp zip), not aclose() a
+    never-started generator — regression for the /tmp archive leak."""
+    import export_utils
+
+    zipdir = tmp_path / "ziptmp"
+    zipdir.mkdir()
+    real = export_utils.tempfile.NamedTemporaryFile
+    monkeypatch.setattr(
+        export_utils.tempfile,
+        "NamedTemporaryFile",
+        lambda **kw: real(dir=str(zipdir), **{k: v for k, v in kw.items() if k != "dir"}),
+    )
+
+    # Liked label with no local file; every upstream fetch 404s.
+    mock_upstream(lambda request: httpx.Response(404, json={"detail": "nope"}))
+    await dan_client.post(
+        "/api/danbooru/labeler/3001",
+        json={"verdict": "liked", "ext": "jpg", "score": 1, "rating": "s", "tags": [], "danbooru_tags": ""},
+    )
+    resp = await dan_client.get("/api/danbooru/labeler/export")
+    assert resp.status_code == 404
+    assert list(zipdir.iterdir()) == []
