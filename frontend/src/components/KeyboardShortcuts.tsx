@@ -10,6 +10,7 @@ const SHORTCUT_GROUPS = [
       { key: 'D', desc: '切到标注' },
       { key: 'B', desc: '切到 Danbooru' },
       { key: 'A', desc: '切到画师' },
+      { key: 'M', desc: '切到 MOSS 标注对照' },
       { key: 'S', desc: '切到统计' },
     ],
   },

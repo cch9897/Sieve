@@ -95,6 +95,10 @@ export default function AiScreeningCard() {
         } catch { /* fallback to server default */ }
         const res = await startPrefetch(prefetchMode, prefetchThreshold / 100, activeModel)
         setPrefetchRunning(res.running)
+        if (res.running) {
+          // Surface the model the backend ACTUALLY launched with.
+          toast(`预筛选已启动 (${res.model ?? activeModel ?? 'default'})`, 'success')
+        }
         if (!res.running && res.message) {
           setPrefetchMsg(res.message)
           setTimeout(() => setPrefetchMsg(null), 4000)
@@ -301,6 +305,12 @@ export default function AiScreeningCard() {
                 const res = await startCandidatesRescore()
                 if (res.status === 'started' || res.status === 'already_running') {
                   setRescoreRunning(true)
+                  toast(
+                    res.status === 'started'
+                      ? `重新评分已启动 (${res.model ?? 'default'})`
+                      : '重新评分任务已在运行',
+                    'success',
+                  )
                 } else {
                   toast('重新评分启动失败', 'error')
                 }

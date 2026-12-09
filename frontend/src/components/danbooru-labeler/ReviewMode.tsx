@@ -44,12 +44,28 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
   const [focus, setFocus] = useState(false)
   const tagInputRef = useRef<HTMLInputElement>(null)
   const focusTrapRef = useFocusTrap(focus)
+  const abortRef = useRef<AbortController | null>(null)
 
   // The two sources use different score scales: random filters on the raw
   // Danbooru score (0..1000, backend `min_score: int`), AI on the preference
   // probability (backend `min_score: float, 0..1`) — so the AI slider runs
-  // 0..100 and is divided by 100 on submit.
-  const scoreMax = source === 'ai' ? 100 : 1000
+  // 0..99 (%) and is divided by 100 on submit. Max is 99, not 100: sigmoid
+  // probabilities are always < 1.0, so min_score=1.0 can never match.
+  const scoreMax = source === 'ai' ? 99 : 1000
+
+  // Any deviation from the defaults counts as an active filter — the empty
+  // state then offers a one-click reset instead of a dead end.
+  const filtersActive = minScore > 0 || minAes !== undefined || ratingFilter !== '' || mediaFilter !== 'image' || source !== 'random'
+
+  const resetFilters = useCallback(() => {
+    setMediaFilter('image')
+    setRatingFilter('')
+    setMinScore(0)
+    setMinScoreDisplay(0)
+    setMinAes(undefined)
+    setMinAesDisplay(0)
+    setSource('random')
+  }, [])
 
   const switchSource = useCallback((s: 'random' | 'ai') => {
     setSource(s)
@@ -70,6 +86,11 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
   }, [])
 
   const loadNext = useCallback(async () => {
+    // Abort the previous request: fast slider/filter changes must not let a
+    // slow stale response overwrite the newer one.
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     setSlideDir('')
     setTags([])
@@ -80,30 +101,33 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
         res = await fetchDanbooruCandidateNext({
           media: mediaFilter || undefined,
           rating: ratingFilter || undefined,
-          // minScore is 0..100 (%) in AI mode; the backend expects 0..1.
+          // minScore is 0..99 (%) in AI mode; the backend expects 0..1.
           min_score: minScore > 0 ? minScore / 100 : undefined,
           min_aes: minAes,
-        })
+        }, controller.signal)
       } else {
         res = await fetchDanbooruLabelerNext({
           media: mediaFilter || undefined,
           rating: ratingFilter || undefined,
           min_score: minScore > 0 ? minScore : undefined,
-        })
+        }, controller.signal)
       }
+      if (controller.signal.aborted) return
       setImage(res.image)
       setRemaining(res.remaining)
       setTotalLabeled(res.total_labeled)
       setLoadError(null)
     } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') return
       setLoadError(e instanceof Error ? e.message : '加载失败')
       console.error('loadNext failed:', e)
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
   }, [mediaFilter, ratingFilter, minScore, minAes, source])
 
   useEffect(() => { loadNext() }, [loadNext])
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   const handleVerdict = useCallback(async (verdict: string) => {
     if (!image || actingRef.current) return
@@ -226,53 +250,50 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
   const total = remaining + totalLabeled
   const progress = (totalLabeled / Math.max(total, 1)) * 100
 
-  if (loading && !image) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <Spinner />
-      </div>
-    )
-  }
-
-  if (!image && !loading && loadError) {
-    return (
-      <div className="flex h-[60vh] flex-col items-center justify-center gap-4 text-center">
-        <h2 className="editorial-title text-2xl text-[var(--text)]">加载失败</h2>
-        <p className="text-[var(--muted)]">{loadError}</p>
-        <button
-          onClick={loadNext}
-          className="btn btn-primary rounded-ed-md px-5 py-2.5 text-sm font-medium text-[var(--accent)]"
-        >
-          重新加载
-        </button>
-      </div>
-    )
-  }
-
-
-  if (!image) {
-    return (
-      <div className="flex h-[60vh] flex-col items-center justify-center gap-4 text-center">
-        <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
-        <h2 className="editorial-title text-2xl text-[var(--text)]">没有更多图片了！</h2>
-        <p className="text-[var(--muted)]">共标注了 <span className="numeric">{totalLabeled}</span> 张图片，试试调整筛选条件</p>
-        <div className="flex gap-3">
-          <a
-            href={getDanbooruExportUrl('liked')}
-            className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--success-rgb)/0.30)] bg-[var(--success-soft)] px-5 py-2.5 text-sm font-medium text-[var(--success)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--success-rgb)/0.60)]"
-          >
-            <IconPackage className="h-3.5 w-3.5" /> 导出喜欢的
-          </a>
-          <a
-            href={getDanbooruExportUrl('liked', undefined, 0)}
-            className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--info-rgb)/0.30)] bg-[var(--info-soft)] px-5 py-2.5 text-sm font-medium text-[var(--info)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--info-rgb)/0.60)]"
-          >
-            <IconImage className="h-3.5 w-3.5" /> 原始分辨率
-          </a>
-        </div>
-      </div>
-    )
-  }
+  // Empty/error/loading states render INSIDE the card area — the progress bar
+  // and filter toolbar above must stay mounted, otherwise an over-restrictive
+  // filter (e.g. AI 偏好≥99%) dead-ends the page with no way to change it.
+  const emptyState = (
+    <div className="flex min-h-[40vh] w-full max-w-2xl flex-col items-center justify-center gap-4 text-center">
+      {loadError ? (
+        <>
+          <h2 className="editorial-title text-2xl text-[var(--text)]">加载失败</h2>
+          <p className="text-sm text-[var(--muted)]">{loadError}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button onClick={loadNext} className="btn btn-primary px-5 py-2.5 text-sm">重新加载</button>
+            {filtersActive && <button onClick={resetFilters} className="btn px-5 py-2.5 text-sm">重置筛选条件</button>}
+          </div>
+        </>
+      ) : filtersActive ? (
+        <>
+          <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
+          <h2 className="editorial-title text-2xl text-[var(--text)]">当前筛选条件下没有匹配图片</h2>
+          <p className="text-sm text-[var(--muted)]">试试降低分数阈值、放宽 Rating/媒体限制，或一键恢复默认条件。</p>
+          <button onClick={resetFilters} className="btn btn-primary px-5 py-2.5 text-sm">重置筛选条件</button>
+        </>
+      ) : (
+        <>
+          <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
+          <h2 className="editorial-title text-2xl text-[var(--text)]">没有更多图片了！</h2>
+          <p className="text-[var(--muted)]">共标注了 <span className="numeric">{totalLabeled}</span> 张图片，试试调整筛选条件</p>
+          <div className="flex flex-wrap justify-center gap-3">
+            <a
+              href={getDanbooruExportUrl('liked')}
+              className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--success-rgb)/0.30)] bg-[var(--success-soft)] px-5 py-2.5 text-sm font-medium text-[var(--success)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--success-rgb)/0.60)]"
+            >
+              <IconPackage className="h-3.5 w-3.5" /> 导出喜欢的
+            </a>
+            <a
+              href={getDanbooruExportUrl('liked', undefined, 0)}
+              className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--info-rgb)/0.30)] bg-[var(--info-soft)] px-5 py-2.5 text-sm font-medium text-[var(--info)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--info-rgb)/0.60)]"
+            >
+              <IconImage className="h-3.5 w-3.5" /> 原始分辨率
+            </a>
+          </div>
+        </>
+      )}
+    </div>
+  )
 
   if (focus) {
     return (
@@ -292,6 +313,21 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           ✦ 专注中 · 退出
         </button>
 
+        {loading && !image ? (
+          <Spinner />
+        ) : !image ? (
+          <div className="flex flex-col items-center gap-3 text-center">
+            <p className="text-sm text-[var(--muted)]">
+              {loadError ? `加载失败：${loadError}` : filtersActive ? '当前筛选条件下没有匹配图片' : '没有更多图片了'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {loadError && <button onClick={loadNext} className="btn btn-primary px-4 py-2 text-sm">重试</button>}
+              {filtersActive && <button onClick={resetFilters} className="btn btn-primary px-4 py-2 text-sm">重置筛选条件</button>}
+              <button onClick={() => setFocus(false)} className="btn px-4 py-2 text-sm">退出专注 (F)</button>
+            </div>
+          </div>
+        ) : (
+        <>
         <div
           {...swipeHandlers}
           className={[
@@ -373,6 +409,8 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           <button onClick={handleUndo} className="press inline-flex items-center gap-1 text-xs text-[var(--info)] hover:text-[var(--text)]">
             <IconUndo className="h-3 w-3" /> 撤销上一个
           </button>
+        )}
+        </>
         )}
       </div>
     )
@@ -482,7 +520,7 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
                   id="review-min-aes"
                   type="range"
                   min={0}
-                  max={100}
+                  max={99}
                   value={minAesDisplay}
                   onChange={e => setMinAesDisplay(Number(e.currentTarget.value))}
                   onMouseUp={commitMinAes}
@@ -505,6 +543,12 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
         </div>
       )}
 
+      {loading && !image ? (
+        <div className="flex h-[50vh] w-full items-center justify-center"><Spinner /></div>
+      ) : !image ? (
+        emptyState
+      ) : (
+      <>
       <div
         {...swipeHandlers}
         className={[
@@ -593,6 +637,8 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           <kbd className="kbd">Ctrl+Z</kbd>撤销
         </span>
       </div>
+      </>
+      )}
     </div>
   )
 }

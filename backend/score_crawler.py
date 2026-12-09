@@ -496,8 +496,8 @@ def _run_step(cmd: list[str], env: dict[str, str] | None = None) -> int:
 
 def run_feature_store_scoring(model_path: Path, pool: str) -> None:
     """Incrementally update Feature Store (SigLIP2@512 + anime ONNX) then score with head."""
-    if pool != "crawler":
-        logger.error("[feature_store] Only pool=crawler is currently supported (got %s)", pool)
+    if pool not in ("crawler", "artist"):
+        logger.error("[feature_store] Unsupported pool=%s (expected crawler or artist)", pool)
         sys.exit(1)
     model_path = model_path.resolve()
     if not model_path.exists():

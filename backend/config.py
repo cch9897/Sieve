@@ -67,3 +67,34 @@ _artist_storage_raw = os.environ.get("ARTIST_STORAGE_DIR", "").strip()
 ARTIST_STORAGE_DIR = Path(_artist_storage_raw) if _artist_storage_raw else PROJECT_ROOT / "data" / "artist_images"
 # Bearer token the ingest agent must present. Empty = ingest endpoint disabled.
 ARTIST_INGEST_TOKEN = os.environ.get("ARTIST_INGEST_TOKEN", "").strip()
+
+# ---------------------------------------------------------------------------
+# MOSS-Image dataset index (read-only inspector)
+# ---------------------------------------------------------------------------
+_moss_db_raw = os.environ.get("MOSS_DATASET_DB", "").strip()
+MOSS_DATASET_DB_PATH = (
+    Path(_moss_db_raw)
+    if _moss_db_raw
+    else PROJECT_ROOT / "classifier" / "moss_dataset" / "dataset_index.sqlite"
+)
+_moss_cand_raw = os.environ.get("MOSS_CANDIDATES_DIR", "").strip()
+MOSS_CANDIDATES_DIR = (
+    Path(_moss_cand_raw)
+    if _moss_cand_raw
+    else PROJECT_ROOT / "data" / "moss_candidates_pool"
+)
+_moss_thumbs_raw = os.environ.get("MOSS_THUMBS_DIR", "").strip()
+MOSS_THUMBS_DIR = (
+    Path(_moss_thumbs_raw)
+    if _moss_thumbs_raw
+    else PROJECT_ROOT / "classifier" / "moss_dataset" / ".thumbs"
+)
+
+# ---------------------------------------------------------------------------
+# ComfyUI integration (local + LAN endpoints, persisted config & custom workflows)
+# ---------------------------------------------------------------------------
+COMFYUI_URL = os.environ.get("COMFYUI_URL", "http://127.0.0.1:8188").strip().rstrip("/")
+_comfyui_cfg_raw = os.environ.get("COMFYUI_CONFIG_PATH", "").strip()
+COMFYUI_CONFIG_PATH = (
+    Path(_comfyui_cfg_raw) if _comfyui_cfg_raw else Path(__file__).parent / "comfyui_config.json"
+)

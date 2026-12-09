@@ -12,6 +12,7 @@ import { IconEye, IconImage, IconPackage, IconThumbsUp, IconThumbsDown, IconSkip
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import EmptyState from '../EmptyState'
 import CopySmallImageButton from '../CopySmallImageButton'
+import SendToComfyButton from '../comfyui/SendToComfyButton'
 import { useToast } from '../../hooks/useToast'
 
 export default function HistoryMode() {
@@ -116,6 +117,7 @@ export default function HistoryMode() {
       if (e.ctrlKey || e.metaKey || e.altKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (document.querySelector('[data-comfy-modal="true"]')) return
       if (e.key === 'Escape') { setSelected(null); return }
       if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev() }
       if (e.key === 'ArrowRight') { e.preventDefault(); goNext() }
@@ -422,11 +424,21 @@ export default function HistoryMode() {
                   </button>
                 </div>
                 {!selected.is_video && (
-                  <CopySmallImageButton
-                    src={selected.preview_url}
-                    filename={`danbooru_${selected.id}`}
-                    className="w-full"
-                  />
+                  <>
+                    <SendToComfyButton
+                      imageSource={{ kind: 'danbooru', danbooru_id: selected.id, ext: selected.ext }}
+                      previewUrl={selected.preview_url}
+                      sourceLabel={`Danbooru #${selected.id}`}
+                      prompt={selected.danbooru_tags
+                        ? selected.danbooru_tags.split(' ').filter(Boolean).slice(0, 40).map(t => t.replace(/_/g, ' ')).join(', ')
+                        : selected.tags.join(', ')}
+                    />
+                    <CopySmallImageButton
+                      src={selected.preview_url}
+                      filename={`danbooru_${selected.id}`}
+                      className="w-full"
+                    />
+                  </>
                 )}
                 <button
                   onClick={() => handleRemoveLabel(selected)}

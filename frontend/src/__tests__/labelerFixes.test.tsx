@@ -21,6 +21,7 @@ import SegmentedTabs from '../components/SegmentedTabs'
 import PairMode from '../components/labeler/PairMode'
 import RecommendedMode from '../components/danbooru-labeler/RecommendedMode'
 import DanbooruReviewMode from '../components/danbooru-labeler/ReviewMode'
+import LabelerReviewMode from '../components/labeler/ReviewMode'
 
 const renderWithToast = (ui: React.ReactElement) => render(<ToastProvider>{ui}</ToastProvider>)
 
@@ -134,7 +135,7 @@ describe('Danbooru ReviewMode AI slider scale', () => {
     preview_url: '/api/danbooru/preview/5.jpg', video_url: null,
   }
 
-  it('uses a 0..100% slider in AI mode and submits min_score in 0..1', async () => {
+  it('uses a 0..99% slider in AI mode and submits min_score in 0..1', async () => {
     let candidateUrl = ''
     server.use(
       http.get('/api/danbooru/labeler/next', () =>
@@ -151,10 +152,58 @@ describe('Danbooru ReviewMode AI slider scale', () => {
     await waitFor(() => expect(screen.getByText('偏好≥')).toBeTruthy())
 
     const slider = screen.getByLabelText('偏好≥') as HTMLInputElement
-    expect(slider.max).toBe('100')
+    // Max 99: sigmoid probabilities are always < 1.0, so 100% can never match.
+    expect(slider.max).toBe('99')
     fireEvent.change(slider, { target: { value: '80' } })
     fireEvent.keyUp(slider, { key: 'ArrowRight' })
     await waitFor(() => expect(candidateUrl).toContain('min_score=0.8'))
+    await flush()
+  })
+
+  it('keeps the filter toolbar mounted on empty AI results and offers one-click reset', async () => {
+    server.use(
+      http.get('/api/danbooru/labeler/next', () =>
+        HttpResponse.json({ image: danbooruImage, remaining: 10, total_labeled: 0 })),
+      http.get('/api/danbooru/candidates/next', () =>
+        HttpResponse.json({ image: null, remaining: 0, total_labeled: 0 })),
+    )
+    renderWithToast(<DanbooruReviewMode />)
+    await waitFor(() => expect(screen.getByText('Score≥')).toBeTruthy())
+
+    fireEvent.click(screen.getByRole('radio', { name: /AI推荐/ }))
+    await waitFor(() => expect(screen.getByText('当前筛选条件下没有匹配图片')).toBeTruthy())
+
+    // The toolbar must survive the empty state — no dead end.
+    expect(screen.getByLabelText('偏好≥')).toBeTruthy()
+    expect(screen.getByRole('radio', { name: /随机/ })).toBeTruthy()
+    expect(screen.getByLabelText('Aes≥')).toBeTruthy()
+
+    // One-click reset restores defaults and the random queue's image.
+    fireEvent.click(screen.getByText('重置筛选条件'))
+    await waitFor(() => expect(screen.getByAltText('Danbooru #5')).toBeTruthy())
+    expect(screen.getByText('Score≥')).toBeTruthy()
+    await flush()
+  })
+})
+
+describe('Labeler ReviewMode empty state', () => {
+  it('keeps the toolbar mounted when a filter matches nothing, and reset recovers', async () => {
+    server.use(
+      http.get('/api/labeler/next', () =>
+        HttpResponse.json({ image: null, remaining: 0, total_labeled: 5 })),
+    )
+    renderWithToast(<LabelerReviewMode />)
+    // Default filters inactive → completion state, toolbar still present.
+    await waitFor(() => expect(screen.getByText('全部审阅完了！')).toBeTruthy())
+    expect(screen.getByText('专注')).toBeTruthy()
+
+    // Activate a filter (视频) → filter-specific empty state + reset button.
+    fireEvent.click(screen.getByText('视频'))
+    await waitFor(() => expect(screen.getByText('当前筛选条件下没有匹配图片')).toBeTruthy())
+    expect(screen.getByText('专注')).toBeTruthy()
+
+    fireEvent.click(screen.getByText('重置筛选条件'))
+    await waitFor(() => expect(screen.getByText('全部审阅完了！')).toBeTruthy())
     await flush()
   })
 })

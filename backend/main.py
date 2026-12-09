@@ -36,11 +36,12 @@ from database import (
     _init_labels_db,
     get_sync_db,
 )
-from models import _check_cuda_available, _cuda_info
+from models import _check_cuda_available, _cuda_info, _load_preference_model_cpu
 from routers import (
     animation,
     artist,
     autotags,
+    comfyui,
     danbooru_candidates,
     danbooru_labeler,
     danbooru_proxy,
@@ -48,6 +49,7 @@ from routers import (
     images,
     labeler,
     ml_ops,
+    moss_dataset,
     multi_model,
     novels,
     stats,
@@ -315,7 +317,7 @@ async def _init_subprocess_dirs() -> None:
 
     if PREFERENCE_MODEL_PATH.exists():
         try:
-            state._preference_model = await asyncio.to_thread(joblib.load, PREFERENCE_MODEL_PATH)
+            state._preference_model = await asyncio.to_thread(_load_preference_model_cpu, PREFERENCE_MODEL_PATH)
             logger.info(
                 "[preference] XGBoost loaded: AUC=%.4f, vocab=%d tags",
                 state._preference_model["auc"],
@@ -468,6 +470,9 @@ _GZIP_SKIP_PREFIXES = (
     "/api/danbooru/thumbnail/",
     "/api/danbooru/video_preview/",
     "/api/danbooru/labeler/export",
+    "/api/moss/thumb/",
+    "/api/moss/image/",
+    "/api/comfyui/view",
 )
 
 
@@ -505,6 +510,8 @@ app.include_router(danbooru_recommend.router)
 app.include_router(danbooru_candidates.router)
 app.include_router(danbooru_labeler.router)
 app.include_router(artist.router)
+app.include_router(moss_dataset.router)
+app.include_router(comfyui.router)
 
 
 # ---------------------------------------------------------------------------
@@ -550,6 +557,8 @@ if state.FRONTEND_DIST.exists():
 
     @app.get("/{full_path:path}")
     async def serve_frontend(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API endpoint not found")
         status, file = await asyncio.to_thread(_resolve_frontend_file, full_path)
         if status == "outside":
             raise HTTPException(status_code=404, detail="Not found")

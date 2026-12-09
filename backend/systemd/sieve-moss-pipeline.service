@@ -1,0 +1,29 @@
+[Unit]
+Description=Sieve automated MOSS-Image dataset expansion, scoring, and VLM captioning pipeline
+Documentation=file:%h/projects/booru-gallery/AGENTS.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/projects/booru-gallery/classifier
+EnvironmentFile=%h/projects/booru-gallery/.env
+Environment=SIEVE_PROJECT_ROOT=%h/projects/booru-gallery
+Environment=HF_HUB_OFFLINE=1
+Environment=TRANSFORMERS_OFFLINE=1
+# Incremental cycle: harvest up to 3000 new Danbooru candidates, score all 4 pools
+# incrementally, rebuild unified 3-level dedup index, caption up to 400 new images
+# via 5090 gemma-4-31b (auto-skips if offline), and refresh zero-copy training views.
+ExecStart=%h/projects/booru-gallery/backend/run_moss_pipeline.sh \
+    --harvest-batch 3000 \
+    --harvest-min-cnn 0.90 \
+    --vlm-recipe sft_expanded \
+    --vlm-model qwen3.8-27b-think-batch \
+    --vlm-workers 4 \
+    --vlm-force-model \
+    --vlm-limit 400
+
+MemoryMax=16G
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=6h
+StandardOutput=append:%h/projects/booru-gallery/backend/moss_pipeline.log
+StandardError=append:%h/projects/booru-gallery/backend/moss_pipeline.log

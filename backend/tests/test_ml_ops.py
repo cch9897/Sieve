@@ -442,3 +442,108 @@ async def test_artist_status_log_marker_never_overrides_a_real_exit_code(real_ml
     failed = await _poll_until_finished(client, url)
     assert (failed["running"], failed["finished"], failed["exit_code"]) == (False, True, 3)
 
+
+
+# ---------------------------------------------------------------------------
+# feature_store model integration (prefetch / rescore) — no silent fallback
+# ---------------------------------------------------------------------------
+
+
+def _arm_feature_store_model(monkeypatch, state):
+    monkeypatch.setitem(
+        state._models, "joint_v5",
+        {"type": "feature_store", "source_file": "model_joint_v5.pt", "cv_auc": 0.871},
+    )
+    monkeypatch.setattr(state, "_active_model", "joint_v5")
+
+
+def _capture_start(monkeypatch, mgr):
+    captured = {}
+
+    async def fake_start(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["env"] = kwargs.get("env", {})
+        mgr._running = True
+        return {"started": True, "pid": 12345}
+
+    monkeypatch.setattr(mgr, "start", fake_start)
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_prefetch_start_passes_feature_store_model_through(ml_client, monkeypatch):
+    """joint_v5 must be handed to the script directly, and reported back."""
+    import state
+
+    _arm_feature_store_model(monkeypatch, state)
+    captured = _capture_start(monkeypatch, state._subprocesses["prefetch"])
+
+    resp = await ml_client.post("/api/danbooru/prefetch/start?mode=tag%2Bvision")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["running"] is True
+    assert body["model"] == "joint_v5"
+    assert captured["env"]["CNN_MODEL_PATH"].endswith("classifier/model_joint_v5.pt")
+
+
+@pytest.mark.asyncio
+async def test_rescore_start_passes_feature_store_model_through(ml_client, monkeypatch):
+    import state
+
+    _arm_feature_store_model(monkeypatch, state)
+    captured = _capture_start(monkeypatch, state._subprocesses["rescore"])
+
+    resp = await ml_client.post("/api/danbooru/candidates/rescore")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "started"
+    assert body["model"] == "joint_v5"
+    assert captured["env"]["CNN_MODEL_PATH"].endswith("classifier/model_joint_v5.pt")
+
+
+@pytest.mark.asyncio
+async def test_prefetch_start_feature_store_remote_conflict_is_explicit(ml_client, monkeypatch):
+    """Remote GPU can't serve feature-store heads — refuse loudly, not silently."""
+    import state
+    from routers import ml_ops
+
+    _arm_feature_store_model(monkeypatch, state)
+    monkeypatch.setattr(
+        ml_ops, "_load_gpu_config",
+        lambda: {"inference_mode": "remote", "url": "http://gpu.local:5099", "batch_size": 16, "enabled": True},
+    )
+    resp = await ml_client.post("/api/danbooru/prefetch/start")
+    body = resp.json()
+    assert body["running"] is False
+    assert "feature_store" in body["message"]
+
+
+@pytest.mark.asyncio
+async def test_rescore_start_feature_store_remote_conflict_is_explicit(ml_client, monkeypatch):
+    import state
+    from routers import ml_ops
+
+    _arm_feature_store_model(monkeypatch, state)
+    monkeypatch.setattr(
+        ml_ops, "_load_gpu_config",
+        lambda: {"inference_mode": "remote", "url": "http://gpu.local:5099", "batch_size": 16, "enabled": True},
+    )
+    resp = await ml_client.post("/api/danbooru/candidates/rescore")
+    body = resp.json()
+    assert body["status"] == "failed"
+    assert "feature_store" in body["error"]
+
+
+def test_build_subprocess_env_local_gpu_adds_nvidia_libs(monkeypatch, tmp_path):
+    """ORT CUDA provider needs the pip nvidia libs on LD_LIBRARY_PATH."""
+    from routers import ml_ops
+
+    nv_lib = tmp_path / "lib" / "python3.13" / "site-packages" / "nvidia" / "cudnn" / "lib"
+    nv_lib.mkdir(parents=True)
+    monkeypatch.setattr(ml_ops, "_ml_python", lambda: str(tmp_path / "bin" / "python"))
+    monkeypatch.setattr(
+        ml_ops, "_load_gpu_config",
+        lambda: {"inference_mode": "local_gpu", "url": "", "batch_size": 16, "enabled": True},
+    )
+    env = ml_ops._build_subprocess_env()
+    assert str(nv_lib) in env.get("LD_LIBRARY_PATH", "")

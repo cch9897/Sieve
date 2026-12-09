@@ -6,6 +6,7 @@ import type { AutoTagsDetail, VisionScoreCompare } from '../api'
 import { useFocusTrap } from '../hooks/useFocusTrap'
 import { animationUrl, mediaUrl } from '../utils'
 import CopySmallImageButton from './CopySmallImageButton'
+import SendToComfyButton from './comfyui/SendToComfyButton'
 import Spinner from './Spinner'
 
 const RATING_COLORS: Record<string, string> = {
@@ -104,6 +105,10 @@ export default function Lightbox({ image, images, onClose, onNavigate, disableMa
     }
   }, [image?.is_video])
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
+    const target = e.target as HTMLElement | null
+    const tag = target?.tagName?.toLowerCase()
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+    if (document.querySelector('[data-comfy-modal="true"]')) return
     const isZoomed = zoomedRef.current
     if (e.key === 'Escape') { if (isZoomed) { setZoomed(false); return } onClose() }
     else if (e.key === 'ArrowRight' && !isZoomed) goNext()
@@ -259,6 +264,34 @@ export default function Lightbox({ image, images, onClose, onNavigate, disableMa
     }
   }, [goPrev, goNext])
 
+  const comfyPrompt = useMemo(() => {
+    if (!autoTags?.found) return ''
+    const parts: string[] = []
+    if (autoTags.characters) {
+      parts.push(
+        ...Object.entries(autoTags.characters)
+          .sort(([, a], [, b]) => b - a)
+          .map(([t]) => t.replace(/_/g, ' ')),
+      )
+    }
+    if (autoTags.general) {
+      parts.push(
+        ...Object.entries(autoTags.general)
+          .sort(([, a], [, b]) => b - a)
+          .slice(0, 30)
+          .map(([t]) => t.replace(/_/g, ' ')),
+      )
+    }
+    return parts.join(', ')
+  }, [autoTags])
+  const comfyImageSource = useMemo(() => {
+    if (!image || image.is_video) return undefined
+    if (image.file_path.startsWith('/api/artist/file/')) {
+      return { kind: 'artist' as const, artist_image_id: image.id }
+    }
+    return { kind: 'crawler' as const, file_path: image.file_path }
+  }, [image])
+
   if (!image) return null
 
   const meta = getSourceMeta(image.source)
@@ -388,13 +421,22 @@ export default function Lightbox({ image, images, onClose, onNavigate, disableMa
           <div className="border-t border-[var(--line)] px-5 py-4">
             <div className="space-y-2">
               {!image.is_video && (
-                <CopySmallImageButton
-                  buttonRef={copyBtnRef}
-                  src={image.is_animation ? animationUrl(image.file_path) : mediaUrl(image.file_path)}
-                  filename={`${image.source}_${image.source_id}`}
-                  disabled={imgError}
-                  className="w-full"
-                />
+                <>
+                  <SendToComfyButton
+                    imageSource={comfyImageSource}
+                    previewUrl={image.is_animation ? animationUrl(image.file_path) : mediaUrl(image.file_path)}
+                    sourceLabel={`${meta.label} · ${image.source_id}`}
+                    prompt={comfyPrompt}
+                    disabled={imgError}
+                  />
+                  <CopySmallImageButton
+                    buttonRef={copyBtnRef}
+                    src={image.is_animation ? animationUrl(image.file_path) : mediaUrl(image.file_path)}
+                    filename={`${image.source}_${image.source_id}`}
+                    disabled={imgError}
+                    className="w-full"
+                  />
+                </>
               )}
               <div className="grid grid-cols-2 gap-2 text-sm">
                 <a href={sourceLink} target="_blank" rel="noopener noreferrer" className="btn px-3 py-2 text-center text-sm">打开来源页</a>

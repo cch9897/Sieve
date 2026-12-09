@@ -114,6 +114,11 @@ def patch_config(tmp_crawler, tmp_path, monkeypatch):
     monkeypatch.setattr(config, "CANDIDATES_DB_PATH", tmp_path / "candidates.db")
     monkeypatch.setattr(config, "ANIMATIONS_DIR", tmp_crawler / ".animations")
     monkeypatch.setattr(config, "UGOIRA_CACHE_MAX_BYTES", 2 * 1024**3)
+    monkeypatch.setattr(config, "MOSS_DATASET_DB_PATH", tmp_path / "moss_dataset_index.sqlite")
+    monkeypatch.setattr(config, "MOSS_CANDIDATES_DIR", tmp_path / "moss_candidates")
+    monkeypatch.setattr(config, "MOSS_THUMBS_DIR", tmp_path / "moss_thumbs")
+    monkeypatch.setattr(config, "COMFYUI_URL", "http://127.0.0.1:8188")
+    monkeypatch.setattr(config, "COMFYUI_CONFIG_PATH", tmp_path / "comfyui_config.json")
     monkeypatch.setattr(config, "PROJECT_ROOT", Path(__file__).parent.parent.parent)
 
     # Also patch state module constants that were computed at import time
@@ -189,6 +194,7 @@ def reset_state(monkeypatch):
     # Clear the novel metadata cache so files from a previous tmpdir
     # do not bleed into the current test's results.
     state._novel_meta_cache.clear()
+    state._comfyui_jobs.clear()
 
 
 @pytest_asyncio.fixture()
@@ -237,8 +243,10 @@ async def app(patch_config, init_databases, reset_state):
     from routers import (
         animation,
         autotags,
+        comfyui,
         images,
         labeler,
+        moss_dataset,
         novels,
         stats,
         thumbnails,
@@ -253,6 +261,8 @@ async def app(patch_config, init_databases, reset_state):
     test_app.include_router(autotags.router)
     test_app.include_router(thumbnails.router)
     test_app.include_router(animation.router)
+    test_app.include_router(moss_dataset.router)
+    test_app.include_router(comfyui.router)
 
     return test_app
 

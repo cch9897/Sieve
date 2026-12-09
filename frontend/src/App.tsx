@@ -9,6 +9,8 @@ import ScrollToTop from './components/ScrollToTop'
 import EmptyState from './components/EmptyState'
 import LoadMoreTrigger from './components/LoadMoreTrigger'
 import KeyboardShortcuts from './components/KeyboardShortcuts'
+import ComfyUIModal from './components/comfyui/ComfyUIModal'
+import { ComfyUIProvider } from './hooks/useComfyUI'
 import { useTheme } from './hooks/useTheme'
 import { usePersistedState } from './hooks/usePersistedState'
 import { useGalleryFilters } from './hooks/useGalleryFilters'
@@ -22,8 +24,9 @@ const NovelReader = lazy(() => import('./components/NovelReader'))
 const Labeler = lazy(() => import('./components/Labeler'))
 const DanbooruLabeler = lazy(() => import('./components/DanbooruLabeler'))
 const ArtistPool = lazy(() => import('./components/ArtistPool'))
+const MossInspector = lazy(() => import('./components/MossInspector'))
 
-const HASH_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'stats']
+const HASH_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'moss', 'stats']
 
 function parseHashView(hash: string): View | null {
   const v = hash.replace(/^#/, '') as View
@@ -135,6 +138,7 @@ export default function App() {
       else if (e.key === 'd' || e.key === 'D') { e.preventDefault(); handleViewChange('labeler') }
       else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); handleViewChange('danbooru') }
       else if (e.key === 'a' || e.key === 'A') { e.preventDefault(); handleViewChange('artists') }
+      else if (e.key === 'm' || e.key === 'M') { e.preventDefault(); handleViewChange('moss') }
       else if (e.key === 's' || e.key === 'S') { e.preventDefault(); handleViewChange('stats') }
       else if (e.key === 'f' || e.key === 'F') {
         if (view === 'gallery') setFilterExpanded(v => !v)
@@ -267,6 +271,7 @@ export default function App() {
   }, [])
 
   return (
+    <ComfyUIProvider>
     <div className="archive-shell min-h-screen text-[var(--text)]">
 
       <a
@@ -398,6 +403,13 @@ export default function App() {
               </Suspense>
             </main>
           )}
+          {view === 'moss' && (
+            <main id="main-content">
+              <Suspense fallback={suspenseFallback}>
+                <MossInspector />
+              </Suspense>
+            </main>
+          )}
           {view === 'stats' && (
             <main id="main-content">
               <Suspense fallback={suspenseFallback}>
@@ -410,6 +422,7 @@ export default function App() {
 
       <ScrollToTop />
       <KeyboardShortcuts />
+      <ComfyUIModal />
 
       <nav aria-label="移动端导航" className="fixed inset-x-0 bottom-0 z-40 border-t border-[var(--line)] bg-[var(--panel-strong)] backdrop-blur-lg md:hidden safe-bottom">
         <div className="flex items-stretch">
@@ -428,12 +441,16 @@ export default function App() {
           <MobileNavButton active={view === 'artists'} label="画师" onClick={() => handleViewChange('artists')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M12 2a4 4 0 1 0 0 8 4 4 0 0 0 0-8z" /><path d="M4 22c0-4 3.6-7 8-7s8 3 8 7" /></svg>
           </MobileNavButton>
+          <MobileNavButton active={view === 'moss'} label="MOSS" onClick={() => handleViewChange('moss')}>
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M10 4v16M14 9h4M14 13h4" /></svg>
+          </MobileNavButton>
           <MobileNavButton active={view === 'stats'} label="统计" onClick={() => handleViewChange('stats')}>
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 20V10M12 20V4M6 20v-6" /></svg>
           </MobileNavButton>
         </div>
       </nav>
     </div>
+    </ComfyUIProvider>
   )
 }
 

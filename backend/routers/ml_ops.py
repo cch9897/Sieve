@@ -48,6 +48,16 @@ def _build_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]
         env.pop("GPU_BATCH_SIZE", None)
     if inf_mode == "local_gpu":
         env["CUDA_VISIBLE_DEVICES"] = "0"
+        # onnxruntime's CUDA provider is dlopen'd and needs the pip-installed
+        # NVIDIA libs (cuDNN/cuRAND/...) on the loader path — torch finds them
+        # via RPATH, ORT does not. Without this the anime_aesthetic branch
+        # silently falls back to CPU (~50x slower).
+        from pathlib import Path as _Path
+        _ml_py = _Path(_ml_python()).resolve()
+        _nv_libs = sorted(_ml_py.parent.parent.glob("lib/python*/site-packages/nvidia/*/lib"))
+        if _nv_libs:
+            _existing = env.get("LD_LIBRARY_PATH", "")
+            env["LD_LIBRARY_PATH"] = ":".join(str(p) for p in _nv_libs) + ((":" + _existing) if _existing else "")
     if extra:
         env.update(extra)
     return env
@@ -222,20 +232,46 @@ async def prefetch_status():
     return {"running": running}
 
 
-def _fallback_backbone_model_key() -> str | None:
-    """Highest-AUC model with bundled backbone weights (for scripts that cannot load feature-store heads)."""
-    candidates = [
-        (k, info) for k, info in state._models.items() if info.get("type") != "feature_store"
-    ]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda kv: (kv[1].get("cv_auc") or 0.0))[0]
+def _resolve_prefetch_model_key(requested: str | None) -> str | None:
+    """Resolve the vision model for prefetch/rescore.
+
+    prefetch_candidates.py now loads FeatureStoreEnsembleHead checkpoints
+    (e.g. model_joint_v5) natively, so feature_store models are passed through
+    unchanged — no silent fallback to an older backbone model.
+    """
+    key = requested or state._active_model
+    return key if key and key in state._models else None
 
 
-def _resolve_backbone_model_key(requested: str | None) -> str | None:
+def _feature_store_remote_conflict(model_key: str | None) -> bool:
+    """True when a feature_store head is selected but inference mode is remote.
+
+    The remote GPU server only serves backbone checkpoints; it cannot load a
+    feature-store head. Callers must surface this explicitly instead of
+    silently scoring with a different model.
+    """
+    if not model_key or model_key not in state._models:
+        return False
+    if state._models[model_key].get("type") != "feature_store":
+        return False
+    cfg = _load_gpu_config()
+    return cfg.get("inference_mode") == "remote" and bool(cfg.get("url"))
+
+
+_FEATURE_STORE_REMOTE_MSG = (
+    "远程 GPU 推理服务不支持 feature_store 头部模型（如 joint_v5），请在 GPU 设置中切换到本地推理后重试"
+)
+
+
+def _artist_score_model_key(requested: str | None) -> str | None:
+    """Artist-pool scoring runs score_crawler.py --pool artist, which only
+    supports backbone checkpoints (feature_store scoring is crawler-only).
+    Fall back to the highest-AUC backbone model; the response reports the
+    model actually used so the UI never mislabels the run."""
     key = requested or state._active_model
     if key and key in state._models and state._models[key].get("type") == "feature_store":
-        return _fallback_backbone_model_key()
+        candidates = [(k, i) for k, i in state._models.items() if i.get("type") != "feature_store"]
+        return max(candidates, key=lambda kv: (kv[1].get("cv_auc") or 0.0))[0] if candidates else None
     return key
 
 
@@ -263,7 +299,9 @@ async def prefetch_start(
                 "NO_PROXY": os.environ.get("PREFETCH_NO_PROXY", "localhost,127.0.0.1"),
             }
         )
-    model_key = _resolve_backbone_model_key(model)
+    model_key = _resolve_prefetch_model_key(model)
+    if _feature_store_remote_conflict(model_key):
+        return {"running": False, "message": _FEATURE_STORE_REMOTE_MSG}
     if model_key and model_key in state._models:
         source_file = state._models[model_key].get("source_file", "")
         if source_file:
@@ -311,7 +349,7 @@ async def prefetch_start(
     except Exception as e:
         logger.exception("Prefetch subprocess start failed")
         return {"running": False, "message": f"启动失败: {e}"}
-    return {"running": True, "message": "已启动"}
+    return {"running": True, "message": "已启动", "model": model_key}
 
 
 @router.post("/api/danbooru/prefetch/stop")
@@ -335,7 +373,9 @@ async def candidates_rescore_start():
         return {"status": "already_running"}
 
     extras: dict[str, str] = {}
-    model_key = _resolve_backbone_model_key(None)
+    model_key = _resolve_prefetch_model_key(None)
+    if _feature_store_remote_conflict(model_key):
+        return {"status": "failed", "error": _FEATURE_STORE_REMOTE_MSG}
     if model_key and model_key in state._models:
         source_file = state._models[model_key].get("source_file", "")
         if source_file:
@@ -643,7 +683,7 @@ async def artist_score_start(req: VscoreStartRequest = VscoreStartRequest()):
 
     cmd = [_ml_python(), str(state.VSCORE_SCRIPT), "--pool", "artist"]
 
-    model_key = _resolve_backbone_model_key(req.model)
+    model_key = _artist_score_model_key(req.model)
     if model_key and model_key in state._models:
         info = state._models[model_key]
         model_type = "siglip2" if info.get("type") == "siglip2" else "eva02"

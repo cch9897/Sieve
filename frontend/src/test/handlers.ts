@@ -128,6 +128,131 @@ export const handlers = [
   http.post('/api/ml/pack-dataset', () => HttpResponse.json({ status: 'started' })),
   http.post('/api/ml/vision-score', () => HttpResponse.json({ status: 'started' })),
   http.post('/api/ml/tag-train', () => HttpResponse.json({ status: 'started' })),
+
+  http.get('/api/moss/stats', () => {
+    return HttpResponse.json({
+      available: true,
+      total_items: 100,
+      captioned_ok: 20,
+      captioned_failed: 0,
+      clean_single: 19,
+      flagged_sft: 1,
+      flagged_lora: 2,
+      last_captioned_at: '2026-11-26 09:00:00',
+      models: [{ model_name: 'gemma-4-31b', status: 'ok', count: 20 }],
+      ratings: { sensitive: 12, general: 8 },
+      layouts: { none: 19, comic_panels: 1 },
+      watermarks: { none: 20 },
+      censors: { none: 19, mosaic: 1 },
+      pools: [{ pool: 'danbooru_liked', count: 20 }],
+      tiers: [{ tier: 'S_style', count: 20 }],
+      recipes: [
+        { name: 'lora_clean', label: 'LoRA 纯净版', captioned: 18, total: 80, progress_pct: 22.5 },
+        { name: 'sft_expanded', label: 'SFT 扩量版', captioned: 20, total: 100, progress_pct: 20.0 },
+      ],
+    })
+  }),
+
+  http.get('/api/moss/items', () => {
+    return HttpResponse.json({ items: [], total: 0, page: 1, per_page: 12, pages: 0 })
+  }),
+
+  http.get('/api/moss/vlm/status', () => {
+    return HttpResponse.json({
+      unit: 'sieve-moss-vlm-5090.service',
+      available: true,
+      state: 'running',
+      active_state: 'active',
+      sub_state: 'running',
+      running: true,
+      stopping: false,
+      pid: 12345,
+      started_at: '2026-11-26 17:00:00',
+      default_model: 'qwen3.8-27b-think-batch',
+      default_workers: 4,
+      rate_img_per_min: 5.8,
+      eta_hours: 80.0,
+      last_log_line: '',
+      log_tail: [],
+    })
+  }),
+
+  http.post('/api/moss/vlm/pause', () => {
+    return HttpResponse.json({ state: 'stopping', running: false, stopping: true, available: true, log_tail: [] })
+  }),
+
+  http.post('/api/moss/vlm/resume', () => {
+    return HttpResponse.json({ state: 'running', running: true, stopping: false, available: true, log_tail: [] })
+  }),
+
+  // ---- ComfyUI integration endpoints -----------------------------------
+  http.get('/api/comfyui/config', () => {
+    return HttpResponse.json({
+      active_endpoint_id: 'local',
+      endpoints: [
+        { id: 'local', name: '本机 ComfyUI', url: 'http://127.0.0.1:8188', scope: 'local' },
+      ],
+      default_workflow_id: 'img2img',
+      default_checkpoint: 'illustrious_v1.safetensors',
+      default_upscale_model: '',
+      default_negative_prompt: 'lowres, bad anatomy',
+      builtin_workflows: [
+        {
+          id: 'img2img',
+          name: '图生图重绘',
+          description: '上传当前图片到 ComfyUI 进行图生图重绘',
+          mode: 'img2img',
+          builtin: true,
+          requires_image: true,
+          defaults: { steps: 24, cfg: 6.5, denoise: 0.55, sampler: 'euler_ancestral', scheduler: 'normal', batch_size: 1 },
+        },
+        {
+          id: 'txt2img',
+          name: '同标签文生图',
+          description: '使用标签或描述生成新图',
+          mode: 'txt2img',
+          builtin: true,
+          requires_image: false,
+          defaults: { steps: 28, cfg: 6.5, denoise: 1.0, width: 832, height: 1216, sampler: 'euler_ancestral', scheduler: 'normal', batch_size: 1 },
+        },
+        {
+          id: 'upscale_refine',
+          name: '高清放大重绘',
+          description: '按倍率缩放并低重绘精修',
+          mode: 'img2img',
+          builtin: true,
+          requires_image: true,
+          defaults: { steps: 20, cfg: 6.0, denoise: 0.35, upscale_by: 1.5, sampler: 'dpmpp_2m', scheduler: 'karras', batch_size: 1 },
+        },
+        {
+          id: 'model_upscale',
+          name: '超分模型放大',
+          description: '超分模型直接放大',
+          mode: 'upscale',
+          builtin: true,
+          requires_image: true,
+          defaults: { upscale_model: '' },
+        },
+      ],
+      custom_workflows: [],
+    })
+  }),
+
+  http.get('/api/comfyui/models', () => {
+    return HttpResponse.json({
+      ok: true,
+      endpoint_id: 'local',
+      url: 'http://127.0.0.1:8188',
+      checkpoints: ['illustrious_v1.safetensors'],
+      samplers: ['euler', 'euler_ancestral', 'dpmpp_2m'],
+      schedulers: ['normal', 'karras'],
+      upscale_models: ['4x-UltraSharp.pth'],
+    })
+  }),
+
+  http.get('/api/comfyui/jobs', () => {
+    return HttpResponse.json({ jobs: [] })
+  }),
 ]
 
 export const server = setupServer(...handlers)

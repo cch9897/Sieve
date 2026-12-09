@@ -9,6 +9,7 @@ import { RatingBadge, ScoreBadge } from './shared'
 import { IconBolt, IconRefresh, IconThumbsUp, IconThumbsDown } from '../icons'
 import { useFocusTrap } from '../../hooks/useFocusTrap'
 import CopySmallImageButton from '../CopySmallImageButton'
+import SendToComfyButton from '../comfyui/SendToComfyButton'
 import { useToast } from '../../hooks/useToast'
 
 type RecommendedImage = DanbooruLabeledImage & { preference_score: number }
@@ -112,6 +113,7 @@ export default function RecommendedMode({ active = true }: { active?: boolean })
       if (e.ctrlKey || e.metaKey || e.altKey) return
       const tag = (e.target as HTMLElement | null)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (document.querySelector('[data-comfy-modal="true"]')) return
       if (e.key === 'Escape') { setSelected(null); return }
       if (e.key === 'ArrowLeft') { e.preventDefault(); goPrev() }
       if (e.key === 'ArrowRight') { e.preventDefault(); goNext() }
@@ -128,9 +130,9 @@ export default function RecommendedMode({ active = true }: { active?: boolean })
         <div className="flex items-center gap-4 rounded-ed-md border border-ed-purple-soft bg-ed-purple-soft px-5 py-3">
           <IconBolt className="h-6 w-6 shrink-0 text-ed-purple" />
           <div className="flex-1">
-            <div className="text-sm font-medium text-ed-purple">AI 偏好预测</div>
+            <div className="text-sm font-medium text-ed-purple">标签偏好预测（XGBoost）</div>
             <div className="numeric text-xs text-[var(--muted)]">
-              {modelInfo.model_type} · AUC {(modelInfo.auc * 100).toFixed(1)}% · 训练样本 {modelInfo.n_samples.toLocaleString()}
+              仅基于 Danbooru 标签，不含视觉模型 · {modelInfo.model_type} · AUC {(modelInfo.auc * 100).toFixed(1)}% · 训练样本 {modelInfo.n_samples.toLocaleString()}
             </div>
           </div>
           <button
@@ -384,11 +386,21 @@ export default function RecommendedMode({ active = true }: { active?: boolean })
                   </button>
                 </div>
                 {!selected.is_video && (
-                  <CopySmallImageButton
-                    src={selected.preview_url}
-                    filename={`danbooru_${selected.id}`}
-                    className="w-full"
-                  />
+                  <>
+                    <SendToComfyButton
+                      imageSource={{ kind: 'danbooru', danbooru_id: selected.id, ext: selected.ext }}
+                      previewUrl={selected.preview_url}
+                      sourceLabel={`Danbooru #${selected.id}`}
+                      prompt={selected.danbooru_tags
+                        ? selected.danbooru_tags.split(' ').filter(Boolean).slice(0, 40).map(t => t.replace(/_/g, ' ')).join(', ')
+                        : ''}
+                    />
+                    <CopySmallImageButton
+                      src={selected.preview_url}
+                      filename={`danbooru_${selected.id}`}
+                      className="w-full"
+                    />
+                  </>
                 )}
                 <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2 text-xs text-[var(--muted)]">
                   <span className="numeric">{selectedIndex + 1} / {images.length}</span>

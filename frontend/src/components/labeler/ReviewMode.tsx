@@ -45,26 +45,45 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
   const [focus, setFocus] = useState(false)
   const tagInputRef = useRef<HTMLInputElement>(null)
   const focusTrapRef = useFocusTrap(focus)
+  const abortRef = useRef<AbortController | null>(null)
+
+  // Any deviation from the defaults counts as an active filter — the empty
+  // state then offers a one-click reset instead of a dead end.
+  const filtersActive = mediaFilter !== '' || strategy !== 'random' || scoreModel !== ''
+
+  const resetFilters = useCallback(() => {
+    setMediaFilter('')
+    setStrategy('random')
+    setScoreModel('')
+  }, [])
 
   const loadNext = useCallback(async () => {
+    // Abort the previous request so a slow stale response can't overwrite the
+    // newer filter/strategy selection.
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
     setLoading(true)
     setSlideDir('')
     setTags([])
     try {
-      const res = await fetchLabelerNext({ media: mediaFilter || undefined, strategy, model: scoreModel || undefined })
+      const res = await fetchLabelerNext({ media: mediaFilter || undefined, strategy, model: scoreModel || undefined }, controller.signal)
+      if (controller.signal.aborted) return
       setError(null)
       setImage(res.image)
       setRemaining(res.remaining)
       setTotalLabeled(res.total_labeled)
     } catch (e) {
+      if (e instanceof Error && e.name === 'AbortError') return
       console.error('labeler loadNext failed:', e)
       setError(e instanceof Error ? e.message : '加载失败')
     } finally {
-      setLoading(false)
+      if (!controller.signal.aborted) setLoading(false)
     }
   }, [mediaFilter, strategy, scoreModel])
 
   useEffect(() => { loadNext() }, [loadNext])
+  useEffect(() => () => abortRef.current?.abort(), [])
 
   useEffect(() => {
     fetchVisionModels()
@@ -195,53 +214,51 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
   const total = remaining + totalLabeled
   const progress = (totalLabeled / Math.max(total, 1)) * 100
 
-  if (loading && !image) {
-    return (
-      <div className="flex h-[60vh] items-center justify-center">
-        <Spinner size="lg" />
-      </div>
-    )
-  }
-
-  if (!image && error) {
-    return (
-      <div className="flex h-[60vh] flex-col items-center justify-center gap-4 text-center">
-        <IconAlertTriangle className="h-12 w-12 text-ed-danger opacity-60" />
-        <h2 className="editorial-title text-2xl text-[var(--text)]">加载失败</h2>
-        <p className="text-[var(--muted)]">{error}</p>
-        <button
-          onClick={() => loadNext()}
-          className="btn btn-primary rounded-ed-md px-5 py-2.5 text-sm font-medium text-[var(--accent)]"
-        >
-          重试
-        </button>
-      </div>
-    )
-  }
-
-  if (!image) {
-    return (
-      <div className="flex h-[60vh] flex-col items-center justify-center gap-4 text-center">
-        <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
-        <h2 className="editorial-title text-2xl text-[var(--text)]">全部审阅完了！</h2>
-        <p className="text-[var(--muted)]">共标注了 {totalLabeled} 张图片</p>
-        <div className="flex gap-3">
-          <a
-            href={getExportUrl('liked')}
-            className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--success-rgb)/0.30)] bg-[var(--success-soft)] px-5 py-2.5 text-sm font-medium text-[var(--success)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--success-rgb)/0.60)]"
-          >
-            <IconPackage className="h-3.5 w-3.5" /> 导出喜欢的
-          </a>
-          <a
-            href={getExportUrl('liked', undefined, 0)}
-            className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--info-rgb)/0.30)] bg-[var(--info-soft)] px-5 py-2.5 text-sm font-medium text-[var(--info)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--info-rgb)/0.60)]"
-          >
-            <IconImage className="h-3.5 w-3.5" /> 原始分辨率
-          </a>
-        </div>
-      </div>
-    )
-  }
+  // Empty/error/loading states render INSIDE the card area — the progress bar
+  // and filter toolbar above must stay mounted, otherwise an over-restrictive
+  // filter (e.g. 视频 + 某模型) dead-ends the page with no way to change it.
+  const emptyState = (
+    <div className="flex min-h-[40vh] w-full max-w-2xl flex-col items-center justify-center gap-4 text-center">
+      {error ? (
+        <>
+          <IconAlertTriangle className="h-12 w-12 text-ed-danger opacity-60" />
+          <h2 className="editorial-title text-2xl text-[var(--text)]">加载失败</h2>
+          <p className="text-[var(--muted)]">{error}</p>
+          <div className="flex flex-wrap justify-center gap-2">
+            <button onClick={() => loadNext()} className="btn btn-primary px-5 py-2.5 text-sm">重试</button>
+            {filtersActive && <button onClick={resetFilters} className="btn px-5 py-2.5 text-sm">重置筛选条件</button>}
+          </div>
+        </>
+      ) : filtersActive ? (
+        <>
+          <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
+          <h2 className="editorial-title text-2xl text-[var(--text)]">当前筛选条件下没有匹配图片</h2>
+          <p className="text-sm text-[var(--muted)]">试试切换媒体/队列策略/评分模型，或一键恢复默认条件。</p>
+          <button onClick={resetFilters} className="btn btn-primary px-5 py-2.5 text-sm">重置筛选条件</button>
+        </>
+      ) : (
+        <>
+          <IconThumbsUp className="h-12 w-12 text-ed-success opacity-60" />
+          <h2 className="editorial-title text-2xl text-[var(--text)]">全部审阅完了！</h2>
+          <p className="text-[var(--muted)]">共标注了 {totalLabeled} 张图片</p>
+          <div className="flex flex-wrap justify-center gap-3">
+            <a
+              href={getExportUrl('liked')}
+              className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--success-rgb)/0.30)] bg-[var(--success-soft)] px-5 py-2.5 text-sm font-medium text-[var(--success)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--success-rgb)/0.60)]"
+            >
+              <IconPackage className="h-3.5 w-3.5" /> 导出喜欢的
+            </a>
+            <a
+              href={getExportUrl('liked', undefined, 0)}
+              className="press inline-flex items-center gap-1.5 rounded-ed-md border border-[rgb(var(--info-rgb)/0.30)] bg-[var(--info-soft)] px-5 py-2.5 text-sm font-medium text-[var(--info)] transition-colors duration-[var(--dur-2)] hover:border-[rgb(var(--info-rgb)/0.60)]"
+            >
+              <IconImage className="h-3.5 w-3.5" /> 原始分辨率
+            </a>
+          </div>
+        </>
+      )}
+    </div>
+  )
 
   if (focus) {
     return (
@@ -261,6 +278,21 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           ✦ 专注中 · 退出
         </button>
 
+        {loading && !image ? (
+          <Spinner size="lg" />
+        ) : !image ? (
+          <div className="flex flex-col items-center gap-3 text-center">
+            <p className="text-sm text-[var(--muted)]">
+              {error ? `加载失败：${error}` : filtersActive ? '当前筛选条件下没有匹配图片' : '全部审阅完了！'}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {error && <button onClick={() => loadNext()} className="btn btn-primary px-4 py-2 text-sm">重试</button>}
+              {filtersActive && <button onClick={resetFilters} className="btn btn-primary px-4 py-2 text-sm">重置筛选条件</button>}
+              <button onClick={() => setFocus(false)} className="btn px-4 py-2 text-sm">退出专注 (F)</button>
+            </div>
+          </div>
+        ) : (
+        <>
         <div
           {...swipeHandlers}
           className={[
@@ -331,6 +363,8 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           <button onClick={handleUndo} className="press inline-flex items-center gap-1 text-xs text-[var(--info)] hover:text-[var(--text)]">
             <IconUndo className="h-3 w-3" /> 撤销上一个
           </button>
+        )}
+        </>
         )}
       </div>
     )
@@ -403,6 +437,12 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
         </div>
       </div>
 
+      {loading && !image ? (
+        <div className="flex h-[50vh] w-full items-center justify-center"><Spinner size="lg" /></div>
+      ) : !image ? (
+        emptyState
+      ) : (
+      <>
       <div
         {...swipeHandlers}
         className={[
@@ -482,6 +522,8 @@ export default function ReviewMode({ active = true }: { active?: boolean }) {
           <kbd className="kbd">Ctrl+Z</kbd>撤销
         </span>
       </div>
+      </>
+      )}
     </div>
   )
 }

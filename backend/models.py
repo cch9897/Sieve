@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import sys
 import threading
 from pathlib import Path
@@ -301,6 +302,40 @@ def _build_preference_features(tags_str: str, rating: str, model_data: dict) -> 
     return build_tag_features(tags_str, rating, model_data)
 
 
+_xgb_load_lock = threading.Lock()
+
+
+def _load_preference_model_cpu(path: Path) -> dict:
+    """Load the XGBoost preference model strictly on CPU (0 MiB GPU VRAM).
+
+    Temporarily hides CUDA during joblib/xgboost load and forces ``device="cpu"``,
+    then restores ``CUDA_VISIBLE_DEVICES`` so ML subprocesses still see the GPU.
+    """
+    import joblib
+
+    with _xgb_load_lock:
+        old_cuda = os.environ.get("CUDA_VISIBLE_DEVICES")
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        try:
+            loaded = joblib.load(path)
+            mdl = loaded.get("model") if isinstance(loaded, dict) else None
+            if mdl is not None and hasattr(mdl, "set_params"):
+                try:
+                    mdl.set_params(device="cpu")
+                except Exception:
+                    pass
+                try:
+                    mdl.get_booster().set_param({"device": "cpu"})
+                except Exception:
+                    pass
+            return loaded
+        finally:
+            if old_cuda is None:
+                os.environ.pop("CUDA_VISIBLE_DEVICES", None)
+            else:
+                os.environ["CUDA_VISIBLE_DEVICES"] = old_cuda
+
+
 async def _reload_preference_model() -> bool:
     """Hot-reload XGBoost model after retrain.
 
@@ -316,9 +351,7 @@ async def _reload_preference_model() -> bool:
         logger.error("[ml] Cannot hot-reload XGBoost: %s does not exist", PREFERENCE_MODEL_PATH)
         return False
     try:
-        import joblib
-
-        new_model = await asyncio.to_thread(joblib.load, PREFERENCE_MODEL_PATH)
+        new_model = await asyncio.to_thread(_load_preference_model_cpu, PREFERENCE_MODEL_PATH)
     except Exception as e:
         logger.error("[ml] Failed to hot-reload XGBoost: %s", e)
         return False

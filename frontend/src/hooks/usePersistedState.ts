@@ -33,7 +33,7 @@ const STORAGE_KEY = 'sieve-ui-state'
 
 // Must stay in sync with App.tsx's HASH_VIEWS: a view missing here is silently
 // rewritten to 'gallery' on the next load.
-const VALID_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'stats']
+const VALID_VIEWS: View[] = ['gallery', 'novels', 'labeler', 'danbooru', 'artists', 'moss', 'stats']
 
 const defaultState: PersistedState = {
   view: 'gallery',

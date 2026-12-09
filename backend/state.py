@@ -181,6 +181,14 @@ _artist_images_pool = None  # aiosqlite.Connection for artist_images.db
 _danbooru_client = None  # httpx.AsyncClient, set by database.get_danbooru_client()
 
 # ---------------------------------------------------------------------------
+# ComfyUI integration state (managed by routers/comfyui.py)
+# ---------------------------------------------------------------------------
+
+_comfyui_jobs: OrderedDict = OrderedDict()
+_comfyui_config_lock = threading.Lock()
+_comfyui_jobs_lock = threading.Lock()
+
+# ---------------------------------------------------------------------------
 # Background task tracking (prevent GC from dropping fire-and-forget tasks)
 # ---------------------------------------------------------------------------
 

@@ -1,4 +1,4 @@
-export type View = 'gallery' | 'novels' | 'labeler' | 'danbooru' | 'artists' | 'stats'
+export type View = 'gallery' | 'novels' | 'labeler' | 'danbooru' | 'artists' | 'moss' | 'stats'
 export type GalleryMode = 'infinite' | 'paged'
 export type MediaFilter = '' | 'image' | 'video'
 export type LabelerTab = 'review' | 'pair' | 'history' | 'stats'
@@ -225,4 +225,106 @@ export type DanbooruLabelerHistoryResponse = PaginatedHistory<DanbooruLabeledIma
 
 export interface DanbooruRecommendedResponse extends PaginatedHistory<DanbooruLabeledImage & { preference_score: number }> {
   model_info: { auc: number; n_samples: number; model_type: string }
+}
+
+// ---------------------------------------------------------------------------
+// MOSS-Image Dataset & VLM Caption Inspector types
+// ---------------------------------------------------------------------------
+
+export interface MossAudit {
+  rating?: string
+  is_single_clean_illustration?: boolean
+  layout_issue?: string
+  text_or_watermark?: string
+  censor_type?: string
+  anatomy_quality?: number
+  audit_note?: string
+}
+
+export interface MossItem {
+  uid: string
+  pool: string
+  source: string
+  source_id: string
+  tier: string
+  width: number
+  height: number
+  aspect_ratio: number
+  human_verdict: string
+  pref_score: number | null
+  ae_exp: number | null
+  ae_label: string
+  rating: string
+  primary_artist: string
+  artists: string[]
+  characters: string[]
+  general_tags: string[]
+  vlm_model: string
+  vlm_status: string
+  caption_short: string
+  caption_medium: string
+  caption_long: string
+  style_desc: string
+  audit: MossAudit
+  audit_passed_lora: boolean
+  audit_passed_sft: boolean
+  audit_reject_reasons: string[]
+  created_at: string | null
+  thumb_url: string
+  image_url: string
+}
+
+export interface MossItemsResponse {
+  items: MossItem[]
+  total: number
+  page: number
+  per_page: number
+  pages: number
+}
+
+export interface MossRecipeProgress {
+  name: string
+  label: string
+  captioned: number
+  total: number
+  progress_pct: number
+}
+
+export interface MossStatsResponse {
+  available: boolean
+  db_path?: string
+  total_items?: number
+  captioned_ok?: number
+  captioned_failed?: number
+  clean_single?: number
+  flagged_sft?: number
+  flagged_lora?: number
+  last_captioned_at?: string | null
+  models?: { model_name: string; status: string; count: number }[]
+  ratings?: Record<string, number>
+  layouts?: Record<string, number>
+  watermarks?: Record<string, number>
+  censors?: Record<string, number>
+  pools?: { pool: string; count: number }[]
+  tiers?: { tier: string; count: number }[]
+  recipes?: MossRecipeProgress[]
+}
+
+export interface MossVlmStatus {
+  unit: string
+  available: boolean
+  state: 'running' | 'stopping' | 'starting' | 'stopped' | 'failed' | 'unavailable'
+  active_state: string
+  sub_state: string
+  running: boolean
+  stopping: boolean
+  pid: number | null
+  started_at: string | null
+  default_model: string
+  default_workers: number
+  rate_img_per_min: number | null
+  eta_hours: number | null
+  last_log_line: string
+  log_tail: string[]
+  action?: string
 }

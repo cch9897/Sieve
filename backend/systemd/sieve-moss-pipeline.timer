@@ -1,0 +1,14 @@
+[Unit]
+Description=Scheduled MOSS-Image automated data expansion & VLM captioning pipeline
+
+[Timer]
+# 04:30 daily (after 01:00 crawler, 03:00 auto-tagger, 04:00 vision score)
+OnCalendar=*-*-* 04:30:00
+# 16:30 afternoon incremental catch-up
+OnCalendar=*-*-* 16:30:00
+Persistent=true
+RandomizedDelaySec=2m
+Unit=sieve-moss-pipeline.service
+
+[Install]
+WantedBy=timers.target

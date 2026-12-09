@@ -5,6 +5,8 @@ export interface PrefetchStatus {
   running: boolean
   message?: string
   stopped?: boolean
+  /** Model key the backend actually launched with (may differ from requested). */
+  model?: string | null
 }
 
 export type PrefetchMode = 'tag+vision' | 'vision-only'
